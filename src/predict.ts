@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { bugFingerprint, issueTitle, planIssueUpserts, renderBugIssueBody } from "./github/bug-issue-body.js";
 import { createIssue, listBugIssuesForPr, updateIssue } from "./github/bug-issues.js";
 import { ensureLabels } from "./github/labels.js";
+import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, statusFromLabels, summaryEntriesFromIssues, upsertPrSummaryComment, type SummaryEntry } from "./github/pr-summary-comment.js";
 import { formatPrRef, parsePrRef, repoSlug } from "./github/pr-ref.js";
 import { mapFilesToServices } from "./github/pr-service-mapping.js";
@@ -19,7 +20,7 @@ import { buildKbQueries, extractChangedIdentifiers, gatherKbHits } from "./llm/p
 import { buildPredictPrompt } from "./llm/predict-prompt.js";
 import { registerCleanup } from "./process-cleanup-registry.js";
 import { formatBugsText } from "./report/console-and-comment-formatters.js";
-import { LABELS, PredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
+import { BUG_TYPES, LABELS, PredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
 
 const log = (m: string): void => void process.stderr.write(`${m}\n`);
 
@@ -42,10 +43,14 @@ export function sanitizeBugs(bugs: PredictedBug[], services: Service[], maxBugs:
   return out.slice(0, maxBugs);
 }
 
-/** `type:*` labels on an issue other than the bug's current type (left behind when a re-predict changes the type). */
+/**
+ * aoa's own `type:*` labels other than the bug's current type (left behind when a re-predict
+ * changes the type). `type:*` labels outside BUG_TYPES belong to someone else and are kept.
+ */
 export function staleTypeLabels(labels: string[], type: PredictedBug["type"]): string[] {
   const current = LABELS.type(type);
-  return labels.filter((l) => l.startsWith(LABELS.type("")) && l !== current);
+  const ours = new Set(BUG_TYPES.map((t) => LABELS.type(t)));
+  return labels.filter((l) => ours.has(l) && l !== current);
 }
 
 export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
@@ -91,6 +96,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     return;
   }
 
+  await currentCommentLogin(); // fail before creating issues if aoa cannot tell which comments are its own
   await ensureLabels(ref);
   const existingByNumber = new Map(existing.map((i) => [i.number, i]));
   const plans = planIssueUpserts(ref.number, bugs, existing.map((i) => ({ number: i.number, fp: i.fp })));

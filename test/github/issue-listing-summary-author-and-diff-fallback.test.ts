@@ -20,7 +20,7 @@ describe("issue listing via gh api --paginate", () => {
     const other = renderBugIssueBody(99, sampleBug());
     const out = [
       line({ number: 5, title: "b", body: mine, state: "closed", url: "u5", labels: ["bug-first", "bug-not-reproduced"], isPr: false }),
-      line({ number: 3, title: "a", body: mine, state: "open", url: "u3", labels: ["bug-first", "predicted"], isPr: false }),
+      line({ number: 3, title: "a", body: mine, state: "open", url: "u3", labels: ["bug-first", "predicted"], stateReason: "reopened", isPr: false }),
       line({ number: 4, title: "pr", body: mine, state: "open", url: "u4", labels: ["bug-first"], isPr: true }),
       line({ number: 6, title: "x", body: other, state: "open", url: "u6", labels: ["bug-first"], isPr: false }),
       line({ number: 7, title: "y", body: null, state: "open", url: "u7", labels: [], isPr: false }),
@@ -29,6 +29,7 @@ describe("issue listing via gh api --paginate", () => {
     const issues = parseBugIssueLines(out, 12);
     expect(issues.map((i) => [i.number, i.state])).toEqual([[3, "OPEN"], [5, "CLOSED"]]);
     expect(issues[0]!.labels).toEqual(["bug-first", "predicted"]);
+    expect(issues.map((i) => i.stateReason)).toEqual(["reopened", null]);
   });
 });
 

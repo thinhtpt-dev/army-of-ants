@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeIssue, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
 import { ensureLabels } from "./github/labels.js";
+import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
 import { formatPrRef, parsePrRef, type PrRef } from "./github/pr-ref.js";
 import { getPrMeta, isMerged } from "./github/pull-requests.js";
@@ -35,9 +36,14 @@ export function selectIssuesToVerify(issues: BugIssue[]): Array<BugIssue & { bug
   });
 }
 
-/** Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`. */
+/**
+ * Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`.
+ * An issue a human reopened (`state_reason: reopened`) is their call and is never re-closed.
+ */
 export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
-  return issues.filter((i) => i.state === "OPEN" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted));
+  return issues.filter(
+    (i) => i.state === "OPEN" && i.stateReason !== "reopened" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted),
+  );
 }
 
 export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean; allowUnmerged: boolean }): Promise<void> {
@@ -69,6 +75,7 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
       }
       if (!o.dryRun) await ensureLabels(ref); // labels may have been deleted since predict ran
     }
+    if (!o.dryRun) await currentCommentLogin(); // fail before any write if aoa cannot tell which comments are its own
     await closeLeftovers(ref, toClose, o.dryRun, outcome);
     if (probe) {
       const result = await verifyWithTempMcpDir(cfg, ref, slug, probe.path, todo, o.dryRun);

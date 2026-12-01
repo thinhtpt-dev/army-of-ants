@@ -7,9 +7,6 @@
 import { runGh } from "./gh-cli.js";
 import { repoSlug, type PrRef } from "./pr-ref.js";
 
-/** Login aoa posts as when the token is the GitHub Actions GITHUB_TOKEN. */
-export const ACTIONS_BOT_LOGIN = "github-actions[bot]";
-
 let cachedLogin: Promise<string> | undefined;
 
 /** Resets the per-process login cache (tests). */
@@ -20,29 +17,29 @@ export function resetCommentLoginCache(): void {
 /**
  * The exact login comments are authored by, as the REST API reports it in
  * `comment.user.login` (bots keep their `[bot]` suffix):
- * 1. `AOA_GITHUB_LOGIN` when set (required for custom GitHub App tokens, e.g. `my-app[bot]`);
+ * 1. `AOA_GITHUB_LOGIN` when set (required for app tokens, e.g. `github-actions[bot]`, `my-app[bot]`);
  * 2. `gh api user` for user tokens;
- * 3. `github-actions[bot]` when `gh api user` is refused to an integration token inside GitHub Actions.
+ * App tokens (GitHub Actions `GITHUB_TOKEN`, custom Apps) cannot call `gh api user`, and the
+ * login they post as cannot be derived safely, so they must set `AOA_GITHUB_LOGIN`.
  */
 export function currentCommentLogin(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const override = env.AOA_GITHUB_LOGIN?.trim();
   if (override) return Promise.resolve(override);
-  cachedLogin ??= lookupLogin(env).catch((e: unknown) => {
+  cachedLogin ??= lookupLogin().catch((e: unknown) => {
     cachedLogin = undefined; // a transient failure must not stick for the whole process
     throw e;
   });
   return cachedLogin;
 }
 
-async function lookupLogin(env: NodeJS.ProcessEnv): Promise<string> {
+async function lookupLogin(): Promise<string> {
   let out: string;
   try {
     out = await runGh(["api", "user", "--jq", ".login"]);
   } catch (e) {
     // Only the "integration token" answer means "we are an app"; anything else (network, auth) is a real error.
     if (!/HTTP 403|Resource not accessible by integration/i.test(String(e))) throw e;
-    if (env.GITHUB_ACTIONS === "true") return ACTIONS_BOT_LOGIN;
-    throw new Error("cannot tell which GitHub account aoa posts as (`gh api user` is refused to app tokens); set AOA_GITHUB_LOGIN to the exact login, e.g. my-app[bot]");
+    throw new Error("cannot tell which GitHub account aoa posts as (`gh api user` is refused to app tokens); set AOA_GITHUB_LOGIN to the exact login, e.g. github-actions[bot] or my-app[bot]");
   }
   const login = out.trim();
   if (!login) throw new Error("gh api user returned an empty login");

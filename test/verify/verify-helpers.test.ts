@@ -4,11 +4,11 @@ import { buildVerifyPrompt } from "../../src/llm/verify-prompt.js";
 import { playwrightMcpConfig } from "../../src/llm/verify-sandbox.js";
 import { formatVerdictTable, renderVerificationComment } from "../../src/report/console-and-comment-formatters.js";
 import type { ResolvedConfig } from "../../src/types.js";
-import { artifactDirFor, selectIssuesToVerify, VERDICT_LABEL } from "../../src/verify.js";
+import { artifactDirFor, selectIssuesToClose, selectIssuesToVerify, VERDICT_LABEL } from "../../src/verify.js";
 import { sampleBug } from "../github/sample-bug-fixture.js";
 
 const issue = (number: number, labels: string[], bug = sampleBug()): BugIssue => ({
-  number, labels, bug, pr: 12, fp: "abcdefabcdef", title: "t", url: "u", state: "OPEN",
+  number, labels, bug, pr: 12, fp: "abcdefabcdef", title: "t", url: "u", state: "OPEN", stateReason: null,
 });
 
 describe("selectIssuesToVerify", () => {
@@ -20,6 +20,18 @@ describe("selectIssuesToVerify", () => {
       { ...issue(4, ["predicted"]), state: "CLOSED" },
     ]);
     expect(picked.map((i) => i.number)).toEqual([1, 4]);
+  });
+});
+
+describe("selectIssuesToClose", () => {
+  it("closes open not-reproduced leftovers but never an issue a human reopened", () => {
+    const picked = selectIssuesToClose([
+      issue(1, ["bug-first", "bug-not-reproduced"]),
+      { ...issue(2, ["bug-first", "bug-not-reproduced"]), stateReason: "reopened" },
+      { ...issue(3, ["bug-first", "bug-not-reproduced"]), state: "CLOSED" },
+      issue(4, ["bug-first", "bug-not-reproduced", "predicted"]),
+    ]);
+    expect(picked.map((i) => i.number)).toEqual([1]);
   });
 });
 

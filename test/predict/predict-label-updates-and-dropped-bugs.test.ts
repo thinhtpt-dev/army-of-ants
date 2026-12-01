@@ -13,6 +13,10 @@ describe("re-predict type label changes", () => {
     expect(staleTypeLabels(["bug-first", "type:edge-case"], "edge-case")).toEqual([]);
   });
 
+  it("keeps type:* labels that are not aoa bug types", () => {
+    expect(staleTypeLabels(["type:regression", "type:docs", "type:ui-ux"], "gap")).toEqual(["type:ui-ux"]);
+  });
+
   it("removes stale labels in the same gh issue edit call", async () => {
     await updateIssue({ owner: "acme", repo: "shop", number: 12 }, 5, "title", "body", ["bug-first", "type:edge-case"], ["type:gap"]);
     expect(vi.mocked(runGh).mock.calls[0]![0]).toEqual([

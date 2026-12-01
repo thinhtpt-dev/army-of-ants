@@ -13,6 +13,8 @@ const GhIssueLineSchema = z.object({
   state: z.string().transform((s) => s.toUpperCase()),
   url: z.string(),
   labels: z.array(z.string()).default([]),
+  /** GitHub's `state_reason`: "reopened" once a human reopened a closed issue. */
+  stateReason: z.string().nullable().default(null),
   isPr: z.boolean(),
 });
 
@@ -23,10 +25,12 @@ export interface BugIssue extends ParsedBugIssue {
   /** "OPEN" | "CLOSED". */
   state: string;
   labels: string[];
+  /** GitHub's `state_reason` ("completed", "not_planned", "reopened") or null. */
+  stateReason: string | null;
 }
 
 /** jq filter: one compact JSON object per issue across all pages. */
-export const ISSUE_LIST_JQ = ".[] | {number, title, body, state, url: .html_url, labels: [.labels[].name], isPr: (.pull_request != null)}";
+export const ISSUE_LIST_JQ = ".[] | {number, title, body, state, url: .html_url, labels: [.labels[].name], stateReason: .state_reason, isPr: (.pull_request != null)}";
 
 export const issueListPath = (ref: PrRef): string =>
   `repos/${repoSlug(ref)}/issues?labels=${encodeURIComponent(LABELS.root)}&state=all&per_page=100`;
@@ -42,7 +46,7 @@ export function parseBugIssueLines(out: string, prNumber: number): BugIssue[] {
     if (i.isPr) continue;
     const meta = parseBugIssueBody(i.body);
     if (!meta || meta.pr !== prNumber) continue;
-    result.push({ ...meta, number: i.number, title: i.title, url: i.url, state: i.state, labels: i.labels });
+    result.push({ ...meta, number: i.number, title: i.title, url: i.url, state: i.state, labels: i.labels, stateReason: i.stateReason });
   }
   return result.sort((a, b) => a.number - b.number);
 }
