@@ -4,7 +4,8 @@ import { buildVerifyPrompt } from "../../src/llm/verify-prompt.js";
 import { playwrightMcpConfig } from "../../src/llm/verify-sandbox.js";
 import { formatVerdictTable, renderVerificationComment } from "../../src/report/console-and-comment-formatters.js";
 import type { ResolvedConfig } from "../../src/types.js";
-import { artifactDirFor, selectIssuesToClose, selectIssuesToVerify, VERDICT_LABEL } from "../../src/verify.js";
+import { labelledSinceLastReopen } from "../../src/github/bug-issues.js";
+import { artifactDirFor, selectIssuesToClose, selectIssuesToVerify, VERDICT_LABEL, withoutHumanReopens } from "../../src/verify.js";
 import { sampleBug } from "../github/sample-bug-fixture.js";
 
 const issue = (number: number, labels: string[], bug = sampleBug()): BugIssue => ({
@@ -24,14 +25,35 @@ describe("selectIssuesToVerify", () => {
 });
 
 describe("selectIssuesToClose", () => {
-  it("closes open not-reproduced leftovers but never an issue a human reopened", () => {
+  it("picks open not-reproduced leftovers that no longer carry predicted", () => {
     const picked = selectIssuesToClose([
       issue(1, ["bug-first", "bug-not-reproduced"]),
-      { ...issue(2, ["bug-first", "bug-not-reproduced"]), stateReason: "reopened" },
       { ...issue(3, ["bug-first", "bug-not-reproduced"]), state: "CLOSED" },
       issue(4, ["bug-first", "bug-not-reproduced", "predicted"]),
     ]);
     expect(picked.map((i) => i.number)).toEqual([1]);
+  });
+});
+
+describe("human reopens", () => {
+  const NR = "bug-not-reproduced";
+  it("a verdict label only counts if added after the last reopen", () => {
+    expect(labelledSinceLastReopen([{ event: "labeled", label: NR }, { event: "closed" }, { event: "reopened" }], NR)).toBe(false);
+    expect(labelledSinceLastReopen([{ event: "reopened" }, { event: "labeled", label: "predicted" }, { event: "labeled", label: NR }], NR)).toBe(true);
+    expect(labelledSinceLastReopen([{ event: "labeled", label: "other" }], NR)).toBe(false);
+  });
+
+  it("keeps a reopened issue open unless it got a fresh verdict, and only looks up reopened ones", async () => {
+    const events = async (n: number) =>
+      n === 2 ? [{ event: "labeled", label: NR }, { event: "reopened" }] : [{ event: "reopened" }, { event: "labeled", label: NR }];
+    const seen: number[] = [];
+    const kept = await withoutHumanReopens({ owner: "acme", repo: "shop", number: 12 }, [
+      issue(1, [NR]),
+      { ...issue(2, [NR]), stateReason: "reopened" },
+      { ...issue(3, [NR]), stateReason: "reopened" },
+    ], async (n) => (seen.push(n), events(n)));
+    expect(kept.map((i) => i.number)).toEqual([1, 3]);
+    expect(seen).toEqual([2, 3]);
   });
 });
 

@@ -116,4 +116,13 @@ describe("verifyForPr GitHub writes", () => {
     expect(runVerifyPreflight).not.toHaveBeenCalled();
     expect(gh.writes().filter((a) => a[0] === "issue")).toEqual([["issue", "close", "6", "-R", "acme/shop", "--reason", "not planned"]]);
   });
+
+  it("unknown bot login: fails before any GitHub write or model run", async () => {
+    vi.stubEnv("AOA_GITHUB_LOGIN", "");
+    const gh = scriptGh([issueLine(5, ["bug-first", "predicted"]), issueLine(6, ["bug-first", "bug-not-reproduced"])]);
+    vi.mocked(runVerifyPreflight).mockResolvedValue([]);
+    await expect(verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false })).rejects.toThrow(/login/);
+    expect(gh.writes()).toEqual([]);
+    expect(runClaude).not.toHaveBeenCalled();
+  });
 });

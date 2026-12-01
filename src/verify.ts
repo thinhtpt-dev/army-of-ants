@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeIssue, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
+import { closeIssue, labelledSinceLastReopen, listIssueEvents, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
@@ -36,14 +36,30 @@ export function selectIssuesToVerify(issues: BugIssue[]): Array<BugIssue & { bug
   });
 }
 
-/**
- * Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`.
- * An issue a human reopened (`state_reason: reopened`) is their call and is never re-closed.
- */
+/** Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`. */
 export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
-  return issues.filter(
-    (i) => i.state === "OPEN" && i.stateReason !== "reopened" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted),
-  );
+  return issues.filter((i) => i.state === "OPEN" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted));
+}
+
+/**
+ * Drops leftovers a human reopened after aoa's verdict: that is their call. A reopened issue
+ * that got a fresh `bug-not-reproduced` verdict after the reopen (re-verify whose close failed)
+ * is still closed. Only reopened issues cost an events lookup.
+ */
+export async function withoutHumanReopens(
+  ref: PrRef,
+  issues: BugIssue[],
+  events: (n: number) => ReturnType<typeof listIssueEvents> = (n) => listIssueEvents(ref, n),
+): Promise<BugIssue[]> {
+  const kept: BugIssue[] = [];
+  for (const i of issues) {
+    if (i.stateReason === "reopened" && !labelledSinceLastReopen(await events(i.number), LABELS.notReproduced)) {
+      log(`[aoa] #${i.number}: not reproduced, but reopened by someone since; leaving it open`);
+      continue;
+    }
+    kept.push(i);
+  }
+  return kept;
 }
 
 export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean; allowUnmerged: boolean }): Promise<void> {
@@ -56,7 +72,7 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
 
   const all = await listBugIssuesForPr(ref);
   const todo = selectIssuesToVerify(all);
-  const toClose = selectIssuesToClose(all);
+  const toClose = await withoutHumanReopens(ref, selectIssuesToClose(all));
   if (!todo.length && !toClose.length) {
     log(`[aoa] verify ${slug}: no issues awaiting verification`);
     return;
@@ -73,9 +89,13 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
       if (problems.length) {
         throw new Error(`verify ${slug}: preflight failed, no issue was touched; fix the setup and re-run:\n${problems.map((p) => `- ${p}`).join("\n")}`);
       }
-      if (!o.dryRun) await ensureLabels(ref); // labels may have been deleted since predict ran
+      if (!o.dryRun) {
+        await currentCommentLogin(); // fail before any write if aoa cannot tell which comments are its own
+        await ensureLabels(ref); // labels may have been deleted since predict ran
+      }
+    } else if (!o.dryRun) {
+      await currentCommentLogin();
     }
-    if (!o.dryRun) await currentCommentLogin(); // fail before any write if aoa cannot tell which comments are its own
     await closeLeftovers(ref, toClose, o.dryRun, outcome);
     if (probe) {
       const result = await verifyWithTempMcpDir(cfg, ref, slug, probe.path, todo, o.dryRun);

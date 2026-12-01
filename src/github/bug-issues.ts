@@ -85,3 +85,26 @@ export async function updateIssue(
 export async function closeIssue(ref: PrRef, issue: number): Promise<void> {
   await runGh(["issue", "close", String(issue), "-R", repoSlug(ref), "--reason", "not planned"]);
 }
+
+/** jq filter: one compact JSON object per issue event (oldest first), across all pages. */
+export const ISSUE_EVENT_JQ = ".[] | {event, label: .label.name}";
+
+/**
+ * Whether `label` was (re-)added after the issue's last reopen, given its events oldest first.
+ * `state_reason` stays "reopened" while the issue is open, even after later label changes,
+ * so the event order is what tells a fresh verdict apart from a human's reopen.
+ */
+export function labelledSinceLastReopen(events: Array<{ event: string; label?: string | null }>, label: string): boolean {
+  let labelled = false;
+  for (const e of events) {
+    if (e.event === "reopened") labelled = false;
+    else if (e.event === "labeled" && e.label === label) labelled = true;
+  }
+  return labelled;
+}
+
+/** Events of one issue, oldest first, as `{event, label}`. */
+export async function listIssueEvents(ref: PrRef, number: number): Promise<Array<{ event: string; label?: string | null }>> {
+  const out = await runGh(["api", "--paginate", `repos/${repoSlug(ref)}/issues/${number}/events?per_page=100`, "--jq", ISSUE_EVENT_JQ]);
+  return out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as { event: string; label?: string | null });
+}

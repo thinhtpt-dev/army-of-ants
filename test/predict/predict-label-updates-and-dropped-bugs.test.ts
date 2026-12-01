@@ -15,6 +15,7 @@ describe("re-predict type label changes", () => {
 
   it("keeps type:* labels that are not aoa bug types", () => {
     expect(staleTypeLabels(["type:regression", "type:docs", "type:ui-ux"], "gap")).toEqual(["type:ui-ux"]);
+    expect(staleTypeLabels(["Type:Gap", "TYPE:UI-UX"], "ui-ux")).toEqual(["Type:Gap"]);
   });
 
   it("removes stale labels in the same gh issue edit call", async () => {

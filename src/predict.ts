@@ -48,14 +48,17 @@ export function sanitizeBugs(bugs: PredictedBug[], services: Service[], maxBugs:
  * changes the type). `type:*` labels outside BUG_TYPES belong to someone else and are kept.
  */
 export function staleTypeLabels(labels: string[], type: PredictedBug["type"]): string[] {
+  // GitHub label names are case-insensitive, so `Type:Gap` is aoa's `type:gap`.
   const current = LABELS.type(type);
   const ours = new Set(BUG_TYPES.map((t) => LABELS.type(t)));
-  return labels.filter((l) => ours.has(l) && l !== current);
+  return labels.filter((l) => ours.has(l.toLowerCase()) && l.toLowerCase() !== current);
 }
 
 export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
   const ref = parsePrRef(pr);
   const slug = formatPrRef(ref);
+  // Fail before the model run (and any write) if aoa cannot tell which comments are its own.
+  if (!o.dryRun) await currentCommentLogin();
   log(`[aoa] predict ${slug}: loading PR`);
   const [meta, rawDiff] = await Promise.all([getPrMeta(ref), getPrDiff(ref)]);
   const { diff, truncated } = truncateDiff(rawDiff);
@@ -96,7 +99,6 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     return;
   }
 
-  await currentCommentLogin(); // fail before creating issues if aoa cannot tell which comments are its own
   await ensureLabels(ref);
   const existingByNumber = new Map(existing.map((i) => [i.number, i]));
   const plans = planIssueUpserts(ref.number, bugs, existing.map((i) => ({ number: i.number, fp: i.fp })));
