@@ -1,0 +1,123 @@
+/**
+ * Shared contracts for army-of-ants. Every module depends on these schemas,
+ * so changes here ripple through KB, predict, verify and GitHub layers.
+ */
+import { z } from "zod";
+
+/** Bug categories the predictor is allowed to emit. */
+export const BUG_TYPES = ["ui-ux", "performance", "gap", "edge-case"] as const;
+export const SEVERITIES = ["low", "medium", "high", "critical"] as const;
+
+/** One executable reproduction step the verifier agent can run against a deployed env. */
+export const ReproStepSchema = z.object({
+  kind: z.enum(["http", "browser"]),
+  /** Service name from config; its deployedUrl is the base for `target`. */
+  service: z.string(),
+  /** Path (e.g. "/api/orders") or page route for browser steps. */
+  target: z.string(),
+  /** Human-readable action, e.g. "POST {\"qty\":0}" or "click Add to cart 120 times". */
+  action: z.string(),
+  /** What the buggy behaviour looks like when observed. */
+  expectBug: z.string(),
+});
+export type ReproStep = z.infer<typeof ReproStepSchema>;
+
+export const PredictedBugSchema = z.object({
+  title: z.string().min(5).max(120),
+  type: z.enum(BUG_TYPES),
+  severity: z.enum(SEVERITIES),
+  service: z.string(),
+  /** Why this is likely a bug; must cite evidence. */
+  rationale: z.string(),
+  /** File:line references in the diff or KB backing the rationale (at least one). */
+  evidence: z.array(z.string()).min(1),
+  repro: z.array(ReproStepSchema).min(1),
+  expected: z.string(),
+});
+export type PredictedBug = z.infer<typeof PredictedBugSchema>;
+
+export const PredictionSchema = z.object({
+  bugs: z.array(PredictedBugSchema).max(8),
+});
+export type Prediction = z.infer<typeof PredictionSchema>;
+
+export const VERDICTS = ["reproduced", "not-reproduced", "inconclusive"] as const;
+export const VerificationSchema = z.object({
+  verdict: z.enum(VERDICTS),
+  /** What the agent did and observed, in order. */
+  observations: z.array(z.string()),
+  /** Paths of screenshots or saved responses captured as evidence. */
+  artifacts: z.array(z.string()).default([]),
+  summary: z.string(),
+});
+export type Verification = z.infer<typeof VerificationSchema>;
+
+/** ---- Config (army-of-ants.yml) ---- */
+export const KbSourceSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("local"), name: z.string(), path: z.string(), include: z.array(z.string()).optional() }),
+  z.object({ type: z.literal("git"), name: z.string(), url: z.string(), ref: z.string().optional(), include: z.array(z.string()).optional() }),
+  z.object({
+    type: z.literal("issues"),
+    name: z.string(),
+    repo: z.string(),
+    labels: z.array(z.string()).default(["bug"]),
+    limit: z.number().int().positive().default(200),
+  }),
+]);
+export type KbSource = z.infer<typeof KbSourceSchema>;
+
+export const ServiceSchema = z.object({
+  name: z.string(),
+  /** owner/name on GitHub; used to match the PR's repo to a service. */
+  repo: z.string().optional(),
+  /** Sub-directory inside the repo owned by this service (monorepo support). */
+  path: z.string().optional(),
+  deployedUrl: z.string().url(),
+  description: z.string().optional(),
+  /** Names of services this one calls or is called by. */
+  integratesWith: z.array(z.string()).default([]),
+});
+export type Service = z.infer<typeof ServiceSchema>;
+
+export const ConfigSchema = z.object({
+  /** Where the KB mirror and vector DB live. Defaults to ~/.army-of-ants. */
+  home: z.string().optional(),
+  services: z.array(ServiceSchema).min(1),
+  kb: z.object({ sources: z.array(KbSourceSchema).default([]) }).default({ sources: [] }),
+  predict: z
+    .object({ maxBugs: z.number().int().min(1).max(8).default(8), topK: z.number().int().positive().default(12) })
+    .default({ maxBugs: 8, topK: 12 }),
+  claude: z
+    .object({ bin: z.string().default("claude"), model: z.string().optional(), timeoutMs: z.number().int().default(600_000) })
+    .default({ bin: "claude", timeoutMs: 600_000 }),
+});
+export type Config = z.infer<typeof ConfigSchema>;
+
+/** Resolved runtime config with absolute paths. */
+export interface ResolvedConfig extends Config {
+  home: string;
+  kbDir: string;
+  dbPath: string;
+  configDir: string;
+}
+
+/** A chunk returned from KB search. */
+export interface KbHit {
+  source: string;
+  /** Path relative to kbDir. */
+  file: string;
+  startLine: number;
+  endLine: number;
+  text: string;
+  score: number;
+}
+
+/** Labels managed on predicted-bug issues. */
+export const LABELS = {
+  root: "bug-first",
+  predicted: "predicted",
+  confirmed: "bug-confirmed",
+  notReproduced: "bug-not-reproduced",
+  needsHuman: "needs-human",
+  type: (t: string) => `type:${t}`,
+} as const;
