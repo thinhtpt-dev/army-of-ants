@@ -31,3 +31,15 @@ describe("currentCommentLogin", () => {
     await expect(currentCommentLogin({})).resolves.toBe("octocat");
   });
 });
+
+describe("listIssueEvents", () => {
+  it("pages the events endpoint and parses one event per line", async () => {
+    const { listIssueEvents, ISSUE_EVENT_JQ } = await import("../../src/github/bug-issues.js");
+    vi.mocked(runGh).mockResolvedValue('{"event":"reopened","label":null}\n{"event":"unlabeled","label":"predicted"}\n');
+    await expect(listIssueEvents({ owner: "acme", repo: "shop", number: 12 }, 7)).resolves.toEqual([
+      { event: "reopened", label: null },
+      { event: "unlabeled", label: "predicted" },
+    ]);
+    expect(vi.mocked(runGh).mock.calls[0]![0]).toEqual(["api", "--paginate", "repos/acme/shop/issues/7/events?per_page=100", "--jq", ISSUE_EVENT_JQ]);
+  });
+});

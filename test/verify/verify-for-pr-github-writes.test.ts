@@ -117,6 +117,21 @@ describe("verifyForPr GitHub writes", () => {
     expect(gh.writes().filter((a) => a[0] === "issue")).toEqual([["issue", "close", "6", "-R", "acme/shop", "--reason", "not planned"]]);
   });
 
+  it("unknown bot login with only leftovers to close: no write", async () => {
+    vi.stubEnv("AOA_GITHUB_LOGIN", "");
+    const gh = scriptGh([issueLine(6, ["bug-first", "bug-not-reproduced"])]);
+    await expect(verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false })).rejects.toThrow(/login/);
+    expect(gh.writes()).toEqual([]);
+  });
+
+  it("dry-run needs no bot login and writes nothing", async () => {
+    vi.stubEnv("AOA_GITHUB_LOGIN", "");
+    const gh = scriptGh([issueLine(6, ["bug-first", "bug-not-reproduced"])]);
+    await verifyForPr(cfg, PR, { dryRun: true, allowUnmerged: false });
+    expect(gh.calls.some((a) => a[1] === "user")).toBe(false);
+    expect(gh.writes()).toEqual([]);
+  });
+
   it("unknown bot login: fails before any GitHub write or model run", async () => {
     vi.stubEnv("AOA_GITHUB_LOGIN", "");
     const gh = scriptGh([issueLine(5, ["bug-first", "predicted"]), issueLine(6, ["bug-first", "bug-not-reproduced"])]);

@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeIssue, labelledSinceLastReopen, listIssueEvents, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
+import { closeIssue, verdictSinceLastReopen, listIssueEvents, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
@@ -43,21 +43,28 @@ export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
 
 /**
  * Drops leftovers a human reopened after aoa's verdict: that is their call. A reopened issue
- * that got a fresh `bug-not-reproduced` verdict after the reopen (re-verify whose close failed)
- * is still closed. Only reopened issues cost an events lookup.
+ * that got a fresh verdict after the reopen (re-verify whose close failed) is still closed.
+ * Only reopened issues cost an events lookup; a failed lookup leaves that issue open and is
+ * reported as a failure without blocking the other issues.
  */
 export async function withoutHumanReopens(
   ref: PrRef,
   issues: BugIssue[],
+  failures: string[],
   events: (n: number) => ReturnType<typeof listIssueEvents> = (n) => listIssueEvents(ref, n),
 ): Promise<BugIssue[]> {
   const kept: BugIssue[] = [];
   for (const i of issues) {
-    if (i.stateReason === "reopened" && !labelledSinceLastReopen(await events(i.number), LABELS.notReproduced)) {
-      log(`[aoa] #${i.number}: not reproduced, but reopened by someone since; leaving it open`);
+    if (i.stateReason !== "reopened") {
+      kept.push(i);
       continue;
     }
-    kept.push(i);
+    try {
+      if (verdictSinceLastReopen(await events(i.number), LABELS.notReproduced, LABELS.predicted)) kept.push(i);
+      else log(`[aoa] #${i.number}: not reproduced, but reopened by someone since; leaving it open`);
+    } catch (e) {
+      failures.push(`#${i.number}: reading its events to check a reopen failed, left open: ${(e as Error).message.split("\n")[0]}`);
+    }
   }
   return kept;
 }
@@ -72,14 +79,14 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
 
   const all = await listBugIssuesForPr(ref);
   const todo = selectIssuesToVerify(all);
-  const toClose = await withoutHumanReopens(ref, selectIssuesToClose(all));
-  if (!todo.length && !toClose.length) {
+  const outcome: VerifyOutcome = { verified: [], failures: [] };
+  const toClose = await withoutHumanReopens(ref, selectIssuesToClose(all), outcome.failures);
+  if (!todo.length && !toClose.length && !outcome.failures.length) {
     log(`[aoa] verify ${slug}: no issues awaiting verification`);
     return;
   }
   log(`[aoa] verify ${slug}: ${todo.length} bug(s) to verify, ${toClose.length} not-reproduced issue(s) to close`);
 
-  const outcome: VerifyOutcome = { verified: [], failures: [] };
   // Setup failures abort before any issue is touched.
   const probe = todo.length ? prepareProbeCommand() : undefined;
   const unregisterProbe = probe ? registerCleanup(probe.cleanup) : () => undefined;

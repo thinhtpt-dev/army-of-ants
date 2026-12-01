@@ -90,17 +90,19 @@ export async function closeIssue(ref: PrRef, issue: number): Promise<void> {
 export const ISSUE_EVENT_JQ = ".[] | {event, label: .label.name}";
 
 /**
- * Whether `label` was (re-)added after the issue's last reopen, given its events oldest first.
+ * Whether a verdict was recorded after the issue's last reopen, given its events oldest first:
+ * `verdictLabel` added, or `pendingLabel` removed (a re-verify that keeps an existing verdict
+ * label only removes `predicted`, and GitHub records no event for a label already present).
  * `state_reason` stays "reopened" while the issue is open, even after later label changes,
  * so the event order is what tells a fresh verdict apart from a human's reopen.
  */
-export function labelledSinceLastReopen(events: Array<{ event: string; label?: string | null }>, label: string): boolean {
-  let labelled = false;
+export function verdictSinceLastReopen(events: Array<{ event: string; label?: string | null }>, verdictLabel: string, pendingLabel: string): boolean {
+  let fresh = false;
   for (const e of events) {
-    if (e.event === "reopened") labelled = false;
-    else if (e.event === "labeled" && e.label === label) labelled = true;
+    if (e.event === "reopened") fresh = false;
+    else if ((e.event === "labeled" && e.label === verdictLabel) || (e.event === "unlabeled" && e.label === pendingLabel)) fresh = true;
   }
-  return labelled;
+  return fresh;
 }
 
 /** Events of one issue, oldest first, as `{event, label}`. */

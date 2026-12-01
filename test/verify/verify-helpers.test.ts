@@ -4,7 +4,7 @@ import { buildVerifyPrompt } from "../../src/llm/verify-prompt.js";
 import { playwrightMcpConfig } from "../../src/llm/verify-sandbox.js";
 import { formatVerdictTable, renderVerificationComment } from "../../src/report/console-and-comment-formatters.js";
 import type { ResolvedConfig } from "../../src/types.js";
-import { labelledSinceLastReopen } from "../../src/github/bug-issues.js";
+import { verdictSinceLastReopen } from "../../src/github/bug-issues.js";
 import { artifactDirFor, selectIssuesToClose, selectIssuesToVerify, VERDICT_LABEL, withoutHumanReopens } from "../../src/verify.js";
 import { sampleBug } from "../github/sample-bug-fixture.js";
 
@@ -37,23 +37,40 @@ describe("selectIssuesToClose", () => {
 
 describe("human reopens", () => {
   const NR = "bug-not-reproduced";
-  it("a verdict label only counts if added after the last reopen", () => {
-    expect(labelledSinceLastReopen([{ event: "labeled", label: NR }, { event: "closed" }, { event: "reopened" }], NR)).toBe(false);
-    expect(labelledSinceLastReopen([{ event: "reopened" }, { event: "labeled", label: "predicted" }, { event: "labeled", label: NR }], NR)).toBe(true);
-    expect(labelledSinceLastReopen([{ event: "labeled", label: "other" }], NR)).toBe(false);
+  const fresh = (events: Array<{ event: string; label?: string }>) => verdictSinceLastReopen(events, NR, "predicted");
+  it("counts a verdict only if recorded after the last reopen", () => {
+    expect(fresh([{ event: "labeled", label: NR }, { event: "closed" }, { event: "reopened" }])).toBe(false);
+    expect(fresh([{ event: "reopened" }, { event: "labeled", label: "predicted" }, { event: "labeled", label: NR }])).toBe(true);
+    // re-verify that kept an existing verdict label: only `predicted` is removed
+    expect(fresh([{ event: "labeled", label: NR }, { event: "reopened" }, { event: "labeled", label: "predicted" }, { event: "unlabeled", label: "predicted" }])).toBe(true);
+    expect(fresh([{ event: "reopened" }, { event: "labeled", label: "other" }])).toBe(false);
   });
 
   it("keeps a reopened issue open unless it got a fresh verdict, and only looks up reopened ones", async () => {
     const events = async (n: number) =>
-      n === 2 ? [{ event: "labeled", label: NR }, { event: "reopened" }] : [{ event: "reopened" }, { event: "labeled", label: NR }];
+      n === 2 ? [{ event: "labeled", label: NR }, { event: "reopened" }] : [{ event: "reopened" }, { event: "unlabeled", label: "predicted" }];
     const seen: number[] = [];
+    const failures: string[] = [];
     const kept = await withoutHumanReopens({ owner: "acme", repo: "shop", number: 12 }, [
       issue(1, [NR]),
       { ...issue(2, [NR]), stateReason: "reopened" },
       { ...issue(3, [NR]), stateReason: "reopened" },
-    ], async (n) => (seen.push(n), events(n)));
+    ], failures, async (n) => (seen.push(n), events(n)));
     expect(kept.map((i) => i.number)).toEqual([1, 3]);
     expect(seen).toEqual([2, 3]);
+    expect(failures).toEqual([]);
+  });
+
+  it("a failed events lookup leaves only that issue open and records a failure", async () => {
+    const failures: string[] = [];
+    const kept = await withoutHumanReopens({ owner: "acme", repo: "shop", number: 12 }, [
+      { ...issue(2, [NR]), stateReason: "reopened" },
+      issue(4, [NR]),
+    ], failures, async () => {
+      throw new Error("HTTP 502");
+    });
+    expect(kept.map((i) => i.number)).toEqual([4]);
+    expect(failures).toEqual([expect.stringMatching(/^#2: .*HTTP 502/)]);
   });
 });
 
