@@ -1,10 +1,12 @@
 /**
  * Runs `claude -p` as an isolated, schema-constrained worker: no user/project
- * settings, no ambient MCP servers, no session persistence. The answer is
- * validated with zod; one retry is made with the validation error fed back.
+ * settings, no ambient MCP servers, no session persistence, `dontAsk` permission
+ * mode (anything not pre-allowed is denied) and a scrubbed environment. The
+ * answer is validated with zod; one retry is made with the validation error fed back.
  */
 import { z } from "zod";
 import type { ResolvedConfig } from "../types.js";
+import { buildClaudeChildEnv } from "./claude-child-env.js";
 import { parseClaudeEnvelope } from "./claude-output-parser.js";
 import { nodeSpawner, type Spawner } from "./process-spawner.js";
 
@@ -13,13 +15,17 @@ export interface ClaudeRunOptions<S extends z.ZodType> {
   label: string;
   prompt: string;
   schema: S;
-  /** Built-in tools, comma-separated (e.g. "Read,Grep,Glob"); "" disables all. */
+  /** Built-in tools made available, comma-separated (e.g. "Read,Grep,Glob"); "" disables all. */
   tools: string;
-  /** Extra allow-list entries, e.g. "mcp__playwright" for MCP tools. */
+  /** Permission allow rules, e.g. "Bash(node /x/probe.js:*)" or "mcp__playwright__browser_click". */
   allowedTools?: string[];
-  addDirs?: string[];
+  /** Permission deny rules; they win over allow rules. */
+  disallowedTools?: string[];
   mcpConfigPath?: string;
+  /** Working directory; in dontAsk mode read tools are confined to it. */
   cwd?: string;
+  /** Extra env vars for the child (must be allowlisted, e.g. AOA_*). */
+  extraEnv?: Record<string, string>;
   /** Test seam; defaults to a real child_process spawner. */
   spawner?: Spawner;
   /** Where cost/duration lines go; defaults to stderr. */
@@ -41,7 +47,7 @@ export function toCliJsonSchema(schema: z.ZodType): string {
 
 export function buildClaudeArgs(
   cfg: Pick<ResolvedConfig, "claude">,
-  o: Pick<ClaudeRunOptions<z.ZodType>, "tools" | "allowedTools" | "addDirs" | "mcpConfigPath">,
+  o: Pick<ClaudeRunOptions<z.ZodType>, "tools" | "allowedTools" | "disallowedTools" | "mcpConfigPath">,
   jsonSchema: string,
 ): string[] {
   const args = [
@@ -50,15 +56,15 @@ export function buildClaudeArgs(
     "--setting-sources", "",
     "--strict-mcp-config",
     "--no-session-persistence",
-    "--permission-mode", "bypassPermissions",
+    "--permission-mode", "dontAsk",
     "--tools", o.tools,
     "--json-schema", jsonSchema,
   ];
   if (cfg.claude.model) args.push("--model", cfg.claude.model);
-  if (o.allowedTools?.length) args.push("--allowedTools", o.allowedTools.join(","));
   if (o.mcpConfigPath) args.push("--mcp-config", o.mcpConfigPath);
-  // Variadic flag last-ish: each dir is its own argv entry; the prompt travels on stdin, not argv.
-  for (const d of o.addDirs ?? []) args.push("--add-dir", d);
+  // Variadic flags: one rule per argv entry (rules may contain spaces); the prompt travels on stdin.
+  if (o.allowedTools?.length) args.push("--allowedTools", ...o.allowedTools);
+  if (o.disallowedTools?.length) args.push("--disallowedTools", ...o.disallowedTools);
   return args;
 }
 
@@ -67,26 +73,28 @@ export async function runClaude<S extends z.ZodType>(cfg: ResolvedConfig, o: Cla
   const log = o.log ?? ((l: string) => process.stderr.write(`${l}\n`));
   const jsonSchema = toCliJsonSchema(o.schema);
   const args = buildClaudeArgs(cfg, o, jsonSchema);
+  const env = buildClaudeChildEnv(process.env, o.extraEnv);
   let prompt = o.prompt;
   let lastError = "";
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const started = Date.now();
-    const res = await spawner({ bin: cfg.claude.bin, args, input: prompt, timeoutMs: cfg.claude.timeoutMs, cwd: o.cwd });
-    let env;
+    const res = await spawner({ bin: cfg.claude.bin, args, input: prompt, timeoutMs: cfg.claude.timeoutMs, cwd: o.cwd, env });
+    let envelope;
     try {
-      env = parseClaudeEnvelope(res.stdout);
+      envelope = parseClaudeEnvelope(res.stdout);
     } catch (e) {
       throw new Error(`[${o.label}] claude exited ${res.code}: ${(e as Error).message}${res.stderr ? `\nstderr: ${res.stderr.trim().slice(0, 1000)}` : ""}`);
     }
-    const cost = env.costUsd !== undefined ? `$${env.costUsd.toFixed(4)}` : "n/a";
-    log(`[aoa] claude ${o.label} attempt ${attempt}: cost ${cost}, ${((env.durationMs ?? Date.now() - started) / 1000).toFixed(1)}s`);
-    if (env.isError) throw new Error(`[${o.label}] claude reported an error: ${env.resultText.slice(0, 1000) || res.stderr.trim()}`);
+    const cost = envelope.costUsd !== undefined ? `$${envelope.costUsd.toFixed(4)}` : "n/a";
+    log(`[aoa] claude ${o.label} attempt ${attempt}: cost ${cost}, ${((envelope.durationMs ?? Date.now() - started) / 1000).toFixed(1)}s`);
+    if (envelope.isError) throw new Error(`[${o.label}] claude reported an error: ${envelope.resultText.slice(0, 1000) || res.stderr.trim()}`);
+    if (res.code !== 0) throw new Error(`[${o.label}] claude exited ${res.code}${res.stderr ? `: ${res.stderr.trim().slice(0, 1000)}` : ""}`);
 
-    if (env.payloadError) {
-      lastError = env.payloadError;
+    if (envelope.payloadError) {
+      lastError = envelope.payloadError;
     } else {
-      const parsed = o.schema.safeParse(env.payload);
+      const parsed = o.schema.safeParse(envelope.payload);
       if (parsed.success) return parsed.data;
       lastError = z.prettifyError(parsed.error);
     }

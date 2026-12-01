@@ -1,9 +1,10 @@
 /**
  * Injectable process runner used by the Claude runner. Tests replace it with
  * a fake; production uses child_process.spawn without a shell so prompts and
- * schemas are never interpreted by one.
+ * schemas are never interpreted by one. The child runs in its own process group
+ * so a timeout also kills its descendants (Playwright MCP, Chromium, Bash).
  */
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 export interface SpawnRequest {
   bin: string;
@@ -12,6 +13,8 @@ export interface SpawnRequest {
   input: string;
   timeoutMs: number;
   cwd?: string;
+  /** Complete environment for the child (already scrubbed by the caller). */
+  env: Record<string, string>;
 }
 
 export interface SpawnResult {
@@ -25,30 +28,56 @@ export type Spawner = (req: SpawnRequest) => Promise<SpawnResult>;
 /** Grace period between SIGTERM and SIGKILL when a run exceeds its timeout. */
 const KILL_GRACE_MS = 5_000;
 
+/** Signals the whole process group led by `child`; falls back to the child alone. */
+export function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
 export const nodeSpawner: Spawner = (req) =>
   new Promise((resolve, reject) => {
-    const child = spawn(req.bin, req.args, { cwd: req.cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env });
+    const child = spawn(req.bin, req.args, { cwd: req.cwd, stdio: ["pipe", "pipe", "pipe"], env: req.env, detached: true });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     let killTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      killProcessGroup(child, "SIGTERM");
+      killTimer = setTimeout(() => killProcessGroup(child, "SIGKILL"), KILL_GRACE_MS);
     }, req.timeoutMs);
+    // Ctrl-C on aoa must not leave a detached claude group behind.
+    const onExit = (): void => killProcessGroup(child, "SIGKILL");
+    process.once("exit", onExit);
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      process.off("exit", onExit);
+    };
     child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
     child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
     child.on("error", (e) => {
-      clearTimeout(timer);
+      cleanup();
       clearTimeout(killTimer);
       reject(new Error(`failed to start ${req.bin}: ${e.message}`));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      if (timedOut) reject(new Error(`${req.bin} timed out after ${req.timeoutMs}ms`));
-      else resolve({ code, stdout, stderr });
+      cleanup();
+      if (timedOut) {
+        // The leader exited; make sure stragglers in the group are gone too, then stop the SIGKILL timer.
+        killProcessGroup(child, "SIGKILL");
+        clearTimeout(killTimer);
+        reject(new Error(`${req.bin} timed out after ${req.timeoutMs}ms`));
+      } else {
+        resolve({ code, stdout, stderr });
+      }
     });
     child.stdin.on("error", () => undefined); // early exit is reported by "close"
     child.stdin.end(req.input);

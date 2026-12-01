@@ -44,6 +44,10 @@ program
     await verifyForPr(cfg(), pr, { dryRun: !!o.dryRun, allowUnmerged: !!o.allowUnmerged });
   });
 
+// Exit through process.exit so "exit" handlers kill detached claude process groups.
+process.once("SIGINT", () => process.exit(130));
+process.once("SIGTERM", () => process.exit(143));
+
 program.parseAsync().catch((e: unknown) => {
   console.error(e instanceof Error ? e.message : e);
   process.exit(1);

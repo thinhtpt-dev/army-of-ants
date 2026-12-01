@@ -52,14 +52,23 @@ describe("parseClaudeEnvelope", () => {
 });
 
 describe("buildClaudeArgs / schema", () => {
-  it("emits the lean isolated flag set", () => {
-    const args = buildClaudeArgs(cfg, { tools: "Read,Grep", addDirs: ["/kb"], mcpConfigPath: "/m.json", allowedTools: ["mcp__playwright"] }, "{}");
+  it("emits the lean isolated dontAsk flag set with one argv entry per permission rule", () => {
+    const args = buildClaudeArgs(
+      cfg,
+      { tools: "Bash", mcpConfigPath: "/m.json", allowedTools: ["Bash(node /p/probe.js:*)", "mcp__playwright__browser_click"], disallowedTools: ["mcp__playwright__browser_run_code_unsafe"] },
+      "{}",
+    );
     expect(args.slice(0, 13)).toEqual([
       "-p", "--output-format", "json", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
-      "--permission-mode", "bypassPermissions", "--tools", "Read,Grep", "--json-schema", "{}",
+      "--permission-mode", "dontAsk", "--tools", "Bash", "--json-schema", "{}",
     ]);
-    expect(args).toEqual(expect.arrayContaining(["--model", "sonnet", "--add-dir", "/kb", "--mcp-config", "/m.json", "--allowedTools", "mcp__playwright"]));
-    expect(args).not.toContain("--bare");
+    expect(args).not.toContain("bypassPermissions");
+    expect(args).not.toContain("--add-dir");
+    const allow = args.indexOf("--allowedTools");
+    expect(args.slice(allow, allow + 3)).toEqual(["--allowedTools", "Bash(node /p/probe.js:*)", "mcp__playwright__browser_click"]);
+    const deny = args.indexOf("--disallowedTools");
+    expect(args.slice(deny)).toEqual(["--disallowedTools", "mcp__playwright__browser_run_code_unsafe"]);
+    expect(args).toEqual(expect.arrayContaining(["--model", "sonnet", "--mcp-config", "/m.json"]));
   });
 
   it("drops the $schema URI the CLI cannot resolve", () => {
@@ -74,6 +83,28 @@ describe("runClaude", () => {
     const spawn = fakeSpawner([envelope({ structured_output: { answer: "42" } })]);
     await expect(runClaude(cfg, { label: "t", prompt: "Q?", schema: Answer, tools: "", spawner: spawn, ...quiet })).resolves.toEqual({ answer: "42" });
     expect(spawn.calls[0]).toMatchObject({ bin: "claude-fake", input: "Q?", timeoutMs: 1234 });
+  });
+
+  it("passes a scrubbed env plus allowlisted extras to the child", async () => {
+    const saved = { ...process.env };
+    process.env.GH_TOKEN = "ghp_secret";
+    process.env.AWS_SECRET_ACCESS_KEY = "aws";
+    try {
+      const spawn = fakeSpawner([envelope({ structured_output: { answer: "x" } })]);
+      await runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, extraEnv: { AOA_ARTIFACT_DIR: "/a" }, ...quiet });
+      const env = spawn.calls[0]!.env;
+      expect(env.GH_TOKEN).toBeUndefined();
+      expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(env.AOA_ARTIFACT_DIR).toBe("/a");
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  it("treats a non-zero exit with a non-error envelope as a failure", async () => {
+    const spawn = fakeSpawner([{ ...envelope({ structured_output: { answer: "x" } }), code: 2, stderr: "killed" }]);
+    await expect(runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, ...quiet })).rejects.toThrow(/exited 2: killed/);
   });
 
   it("falls back to fenced JSON in result", async () => {

@@ -21,8 +21,12 @@ export function loadConfig(file = DEFAULT_CONFIG_FILE): ResolvedConfig {
   const sources = parsed.data.kb.sources.map((s) =>
     s.type === "local" ? { ...s, path: resolve(configDir, expandHome(s.path)) } : s,
   );
+  // A bin with a path separator is a path (relative to the config dir); a bare name is looked up on PATH.
+  const bin = parsed.data.claude.bin;
+  const claude = { ...parsed.data.claude, bin: bin.includes("/") ? resolve(configDir, expandHome(bin)) : bin };
   return {
     ...parsed.data,
+    claude,
     kb: { sources },
     home,
     kbDir: join(home, "kb"),

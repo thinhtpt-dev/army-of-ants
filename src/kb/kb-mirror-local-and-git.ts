@@ -1,10 +1,10 @@
 /** Mirrors `local` sources by copying indexable files, and `git` sources via shallow clone/fetch. */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, rmdirSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { KbSource } from "../types.js";
 import { listAllFiles, walkIndexableFiles } from "./kb-file-filter.js";
 import { kbLog } from "./kb-log.js";
-import { runCommand } from "./kb-run-command.js";
+import { redactUrlCredentials, runCommand } from "./kb-run-command.js";
 
 type LocalSource = Extract<KbSource, { type: "local" }>;
 type GitSource = Extract<KbSource, { type: "git" }>;
@@ -47,15 +47,38 @@ export function mirrorLocal(source: LocalSource, dest: string): void {
   kbLog(`${source.name}: mirrored ${wanted.size} files (${copied} copied, ${deleted} deleted)`);
 }
 
-/** Shallow clone on first run; afterwards shallow fetch + hard reset to the fetched commit. */
-export async function mirrorGit(source: GitSource, dest: string): Promise<void> {
+/** Deletes a mirror dir, refusing anything that is not strictly inside `kbRoot`. */
+function removeMirrorDir(dest: string, kbRoot: string): void {
+  const root = resolve(kbRoot);
+  const target = resolve(dest);
+  if (!target.startsWith(root + sep)) throw new Error(`refusing to delete ${target}: not inside the KB dir ${root}`);
+  rmSync(target, { recursive: true, force: true });
+}
+
+/** True when the checkout's origin no longer matches the configured URL (repo moved or config changed). */
+export function originUrlChanged(currentOrigin: string, configuredUrl: string): boolean {
+  return currentOrigin.trim() !== configuredUrl.trim();
+}
+
+/**
+ * Shallow clone on first run; afterwards shallow fetch + hard reset to the fetched
+ * commit. If the configured URL changed, the old checkout is deleted and re-cloned.
+ */
+export async function mirrorGit(source: GitSource, dest: string, kbRoot: string = dirname(dest)): Promise<void> {
   if (existsSync(dest) && !existsSync(join(dest, ".git"))) {
     kbLog(`${source.name}: ${dest} is not a git checkout, recreating`);
-    rmSync(dest, { recursive: true, force: true });
+    removeMirrorDir(dest, kbRoot);
+  }
+  if (existsSync(dest)) {
+    const origin = await runCommand("git", ["remote", "get-url", "origin"], { cwd: dest }).catch(() => "");
+    if (originUrlChanged(origin, source.url)) {
+      kbLog(`${source.name}: origin changed (${redactUrlCredentials(origin.trim()) || "none"} -> ${redactUrlCredentials(source.url)}), re-cloning`);
+      removeMirrorDir(dest, kbRoot);
+    }
   }
   if (!existsSync(dest)) {
     mkdirSync(dirname(dest), { recursive: true });
-    kbLog(`${source.name}: cloning ${source.url}${source.ref ? ` @ ${source.ref}` : ""}`);
+    kbLog(`${source.name}: cloning ${redactUrlCredentials(source.url)}${source.ref ? ` @ ${source.ref}` : ""}`);
     const args = ["clone", "--depth", "1", ...(source.ref ? ["--branch", source.ref] : []), "--", source.url, dest];
     await runCommand("git", args);
     return;

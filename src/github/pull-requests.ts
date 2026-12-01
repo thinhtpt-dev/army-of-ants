@@ -1,6 +1,7 @@
 /** Reads PR metadata and diffs through gh. */
 import { z } from "zod";
 import { runGh, runGhJson } from "./gh-cli.js";
+import { getPrDiffWithFallback } from "./pr-diff-with-file-patch-fallback.js";
 import { repoSlug, type PrRef } from "./pr-ref.js";
 
 /** Validates gh's JSON at the boundary so a gh schema change fails loudly, not deep in predict. */
@@ -28,8 +29,9 @@ export async function getPrMeta(ref: PrRef): Promise<PrMeta> {
   return parsed.data;
 }
 
+/** Whole PR diff; very large PRs fall back to per-file patches (see pr-diff-with-file-patch-fallback). */
 export async function getPrDiff(ref: PrRef): Promise<string> {
-  return runGh(["pr", "diff", String(ref.number), "-R", repoSlug(ref)], { timeoutMs: 300_000 });
+  return getPrDiffWithFallback(ref, runGh, (m) => process.stderr.write(`${m}\n`));
 }
 
 export const isMerged = (m: PrMeta): boolean => m.state.toUpperCase() === "MERGED" || m.mergedAt !== null;

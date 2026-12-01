@@ -21,10 +21,10 @@ function validateSourceNames(sources: KbSource[]): void {
   }
 }
 
-async function mirrorSource(source: KbSource, dest: string): Promise<void> {
+async function mirrorSource(source: KbSource, dest: string, kbDir: string): Promise<void> {
   switch (source.type) {
     case "local": return mirrorLocal(source, dest);
-    case "git": return mirrorGit(source, dest);
+    case "git": return mirrorGit(source, dest, kbDir);
     case "issues": return mirrorIssues(source, dest);
   }
 }
@@ -55,7 +55,7 @@ export async function syncKbWithEmbedder(cfg: ResolvedConfig, embedder: Embedder
     for (const source of sources) {
       try {
         kbLog(`${source.name}: syncing ${source.type} source`);
-        await mirrorSource(source, join(cfg.kbDir, source.name));
+        await mirrorSource(source, join(cfg.kbDir, source.name), cfg.kbDir);
         const include = source.type === "issues" ? undefined : source.include;
         const stats = await indexSource(store, embedder, { kbDir: cfg.kbDir, sourceName: source.name, include });
         kbLog(`${source.name}: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ${stats.skipped} skipped`);

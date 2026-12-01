@@ -9,21 +9,37 @@ export interface GhOptions {
   input?: string;
   /** Hard limit per gh call; GitHub API calls should never hang the CLI. */
   timeoutMs?: number;
+  /** Max stdout bytes before gh is killed and the call rejects (default 64 MiB). */
+  maxOutputBytes?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** Prefix of the error raised when stdout exceeds maxOutputBytes (matched by callers with fallbacks). */
+export const OUTPUT_LIMIT_ERROR = "gh output exceeded";
 
 /** Runs `gh <args>` and resolves with stdout; rejects with a descriptive error on non-zero exit. */
 export function runGh(args: string[], opts: GhOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("gh", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
-    let stdout = "";
+    const chunks: Buffer[] = [];
     let stderr = "";
     const timer = setTimeout(() => {
       child.kill("SIGTERM");
       reject(new Error(`gh ${summarize(args)} timed out after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms`));
     }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    const maxBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+    let bytes = 0;
+    child.stdout.on("data", (d: Buffer) => {
+      bytes += d.length;
+      if (bytes > maxBytes) {
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new Error(`${OUTPUT_LIMIT_ERROR} ${maxBytes} bytes: gh ${summarize(args)}`));
+        return;
+      }
+      chunks.push(d);
+    });
     child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -31,6 +47,7 @@ export function runGh(args: string[], opts: GhOptions = {}): Promise<string> {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      const stdout = Buffer.concat(chunks).toString("utf8");
       if (code === 0) resolve(stdout);
       else reject(new Error(`gh ${summarize(args)} exited ${code}: ${stderr.trim() || stdout.trim()}`));
     });

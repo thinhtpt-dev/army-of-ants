@@ -48,11 +48,15 @@ export const VerificationSchema = z.object({
   verdict: z.enum(VERDICTS),
   /** What the agent did and observed, in order. */
   observations: z.array(z.string()),
-  /** Paths of screenshots or saved responses captured as evidence. */
+  /** Evidence files (relative to the artifact dir), listed by aoa after the run; never taken from the model. */
   artifacts: z.array(z.string()).default([]),
   summary: z.string(),
 });
 export type Verification = z.infer<typeof VerificationSchema>;
+
+/** What the verifier model returns; aoa adds `artifacts` itself. */
+export const VerifierOutputSchema = VerificationSchema.omit({ artifacts: true });
+export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 
 /** ---- Config (army-of-ants.yml) ---- */
 export const KbSourceSchema = z.discriminatedUnion("type", [

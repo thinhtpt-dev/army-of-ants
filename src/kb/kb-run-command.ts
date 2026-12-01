@@ -1,6 +1,11 @@
 /** Thin promise wrapper around execFile for git/gh calls; never goes through a shell. */
 import { execFile } from "node:child_process";
 
+/** Replaces `user:pass@` / `token@` in any URL inside `text` so credentials never reach logs. */
+export function redactUrlCredentials(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1***@");
+}
+
 export interface RunOptions {
   cwd?: string;
   /** Defaults to 64 MiB; `gh issue list --json body` can be large. */
@@ -21,7 +26,7 @@ export function runCommand(bin: string, args: string[], opts: RunOptions = {}): 
       (err, stdout, stderr) => {
         if (err) {
           const detail = String(stderr || err.message).trim();
-          reject(new Error(`${bin} ${args.join(" ")} failed: ${detail}`));
+          reject(new Error(redactUrlCredentials(`${bin} ${args.join(" ")} failed: ${detail}`)));
           return;
         }
         resolvePromise(String(stdout));

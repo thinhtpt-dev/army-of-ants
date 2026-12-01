@@ -2,46 +2,59 @@
 import { z } from "zod";
 import { LABELS } from "../types.js";
 import { parseBugIssueBody, type ParsedBugIssue } from "./bug-issue-body.js";
-import { runGh, runGhJson } from "./gh-cli.js";
+import { runGh } from "./gh-cli.js";
 import { repoSlug, type PrRef } from "./pr-ref.js";
 
-const GhIssueSchema = z.object({
+/** One line per issue from the REST listing (`--jq`), PRs included so they can be skipped here. */
+const GhIssueLineSchema = z.object({
   number: z.number(),
   title: z.string(),
   body: z.string().nullable().transform((b) => b ?? ""),
-  state: z.string(),
+  state: z.string().transform((s) => s.toUpperCase()),
   url: z.string(),
-  labels: z.array(z.object({ name: z.string() })).default([]),
+  labels: z.array(z.string()).default([]),
+  isPr: z.boolean(),
 });
 
 export interface BugIssue extends ParsedBugIssue {
   number: number;
   title: string;
   url: string;
-  /** "OPEN" | "CLOSED" as reported by gh. */
+  /** "OPEN" | "CLOSED". */
   state: string;
   labels: string[];
 }
 
+/** jq filter: one compact JSON object per issue across all pages. */
+export const ISSUE_LIST_JQ = ".[] | {number, title, body, state, url: .html_url, labels: [.labels[].name], isPr: (.pull_request != null)}";
+
+export const issueListPath = (ref: PrRef): string =>
+  `repos/${repoSlug(ref)}/issues?labels=${encodeURIComponent(LABELS.root)}&state=all&per_page=100`;
+
+/** Parses the `--jq` line output, drops pull requests and issues of other PRs. */
+export function parseBugIssueLines(out: string, prNumber: number): BugIssue[] {
+  const result: BugIssue[] = [];
+  for (const line of out.split("\n")) {
+    if (!line.trim()) continue;
+    const parsed = GhIssueLineSchema.safeParse(JSON.parse(line));
+    if (!parsed.success) throw new Error(`Unexpected gh issue listing entry: ${parsed.error.message}`);
+    const i = parsed.data;
+    if (i.isPr) continue;
+    const meta = parseBugIssueBody(i.body);
+    if (!meta || meta.pr !== prNumber) continue;
+    result.push({ ...meta, number: i.number, title: i.title, url: i.url, state: i.state, labels: i.labels });
+  }
+  return result.sort((a, b) => a.number - b.number);
+}
+
 /**
- * Lists every aoa issue belonging to one PR, open or closed. GitHub search does
- * not index HTML comments reliably, so we list by the root label and filter on
- * the hidden marker locally — exact and cheap at bug-first volumes.
+ * Lists every aoa issue belonging to one PR, open or closed, paging through all
+ * `bug-first` issues (no fixed cap). GitHub search does not index HTML comments
+ * reliably, so the hidden marker is matched locally.
  */
 export async function listBugIssuesForPr(ref: PrRef): Promise<BugIssue[]> {
-  const raw = await runGhJson<unknown>([
-    "issue", "list", "-R", repoSlug(ref), "--label", LABELS.root, "--state", "all",
-    "--limit", "1000", "--json", "number,title,body,state,url,labels",
-  ]);
-  const parsed = z.array(GhIssueSchema).safeParse(raw);
-  if (!parsed.success) throw new Error(`Unexpected gh issue list output: ${parsed.error.message}`);
-  const out: BugIssue[] = [];
-  for (const i of parsed.data) {
-    const meta = parseBugIssueBody(i.body);
-    if (!meta || meta.pr !== ref.number) continue;
-    out.push({ ...meta, number: i.number, title: i.title, url: i.url, state: i.state, labels: i.labels.map((l) => l.name) });
-  }
-  return out.sort((a, b) => a.number - b.number);
+  const out = await runGh(["api", "--paginate", issueListPath(ref), "--jq", ISSUE_LIST_JQ], { timeoutMs: 300_000 });
+  return parseBugIssueLines(out, ref.number);
 }
 
 /** Creates an issue and returns its number (parsed from the URL gh prints). */
@@ -65,11 +78,7 @@ export async function commentOnIssue(ref: PrRef, issue: number, body: string): P
   await runGh(["issue", "comment", String(issue), "-R", repoSlug(ref), "--body-file", "-"], { input: body });
 }
 
-/**
- * Comments then closes as "not planned". The comment goes via stdin rather than
- * `gh issue close --comment` so long observation logs never hit argv limits.
- */
-export async function closeIssueWithComment(ref: PrRef, issue: number, comment: string): Promise<void> {
-  await commentOnIssue(ref, issue, comment);
+/** Closes as "not planned" (the verdict comment is posted separately, before the labels change). */
+export async function closeIssue(ref: PrRef, issue: number): Promise<void> {
   await runGh(["issue", "close", String(issue), "-R", repoSlug(ref), "--reason", "not planned"]);
 }

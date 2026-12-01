@@ -3,8 +3,9 @@
  * per bug plus a single summary comment on the PR. Re-runs are idempotent:
  * issues are matched by fingerprint and updated in place.
  */
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bugFingerprint, issueTitle, planIssueUpserts, renderBugIssueBody } from "./github/bug-issue-body.js";
 import { createIssue, listBugIssuesForPr, updateIssue } from "./github/bug-issues.js";
 import { ensureLabels } from "./github/labels.js";
@@ -63,10 +64,16 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     prSlug: slug, title: meta.title, body: meta.body, baseRef: meta.baseRefName, headRef: meta.headRefName,
     files, diff, mapping, hits, existing: existing.map((i) => ({ number: i.number, title: i.title, state: i.state })), maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
   });
-  const prediction = await runClaude(cfg, {
-    label: `predict ${slug}`, prompt, schema: PredictionSchema, tools: "Read,Grep,Glob",
-    addDirs: hasKb ? [cfg.kbDir] : [], cwd: hasKb ? cfg.kbDir : tmpdir(),
-  });
+  // dontAsk confines Read/Grep/Glob to cwd: the KB mirror, or an empty temp dir when there is none.
+  const emptyDir = hasKb ? undefined : mkdtempSync(join(tmpdir(), "aoa-nokb-"));
+  let prediction;
+  try {
+    prediction = await runClaude(cfg, {
+      label: `predict ${slug}`, prompt, schema: PredictionSchema, tools: "Read,Grep,Glob", cwd: emptyDir ?? cfg.kbDir,
+    });
+  } finally {
+    if (emptyDir) rmSync(emptyDir, { recursive: true, force: true });
+  }
   const bugs = sanitizeBugs(prediction.bugs, cfg.services, cfg.predict.maxBugs);
 
   if (o.dryRun) {

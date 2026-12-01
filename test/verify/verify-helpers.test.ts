@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BugIssue } from "../../src/github/bug-issues.js";
-import { buildVerifyPrompt, playwrightMcpConfig } from "../../src/llm/verify-prompt.js";
+import { buildVerifyPrompt } from "../../src/llm/verify-prompt.js";
+import { playwrightMcpConfig } from "../../src/llm/verify-sandbox.js";
 import { formatVerdictTable, renderVerificationComment } from "../../src/report/console-and-comment-formatters.js";
 import type { ResolvedConfig } from "../../src/types.js";
 import { artifactDirFor, selectIssuesToVerify, VERDICT_LABEL } from "../../src/verify.js";
@@ -45,19 +46,22 @@ describe("verdict handling", () => {
 });
 
 describe("verify prompt + MCP config", () => {
-  it("includes URLs, bug JSON, artifact dir and strict verdict rules", () => {
-    const p = buildVerifyPrompt({ issue: 7, bug: sampleBug(), services: [{ name: "orders", deployedUrl: "https://o.example.com", integratesWith: [] }], artifactDir: "/art/7" });
+  it("includes URLs, bug JSON, exact probe usage and strict verdict rules; no curl or file writing", () => {
+    const p = buildVerifyPrompt({ issue: 7, bug: sampleBug(), services: [{ name: "orders", deployedUrl: "https://o.example.com", integratesWith: [] }], probePath: "/opt/aoa/dist/verify-http-probe-cli.js" });
     expect(p).toContain("orders: https://o.example.com");
     expect(p).toContain('"target": "/api/orders"');
-    expect(p).toContain("/art/7");
+    expect(p).toContain("node /opt/aoa/dist/verify-http-probe-cli.js <METHOD> <path-or-absolute-url>");
+    expect(p).toContain(`node /opt/aoa/dist/verify-http-probe-cli.js POST /api/orders --service orders --header "Accept: application/json" --json '{"qty":0}'`);
     expect(p).toMatch(/"reproduced": you actually OBSERVED/);
+    expect(p).not.toMatch(/curl/);
+    expect(p).not.toMatch(/artifacts:/);
   });
 
-  it("writes a headless isolated Playwright MCP server pointed at the artifact dir", () => {
-    const c = JSON.parse(playwrightMcpConfig("/art/7"));
+  it("pins a headless isolated Playwright MCP limited to the deployed origins", () => {
+    const c = JSON.parse(playwrightMcpConfig("/art/7", ["https://o.example.com", "http://localhost:3000"]));
     expect(c.mcpServers.playwright).toEqual({
       command: "npx",
-      args: ["-y", "@playwright/mcp@latest", "--headless", "--isolated", "--output-dir", "/art/7"],
+      args: ["-y", "@playwright/mcp@0.0.86", "--headless", "--isolated", "--no-webmcp", "--output-dir", "/art/7", "--allowed-origins", "https://o.example.com;http://localhost:3000"],
     });
   });
 });

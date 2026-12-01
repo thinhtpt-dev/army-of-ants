@@ -1,0 +1,83 @@
+/**
+ * The per-issue verify state machine, kept free of gh/claude so it is testable.
+ *
+ * - A verifier failure (spawn error, non-zero exit, timeout, invalid output after
+ *   retry) is NOT a verdict: the issue keeps `predicted` and is retried next run.
+ * - Only a model-returned `inconclusive` becomes `needs-human`.
+ * - GitHub writes go comment -> labels (add verdict, remove `predicted`) -> close.
+ *   Removing `predicted` is the commit point; a failure before it leaves the issue
+ *   eligible for the next run.
+ */
+import { LABELS, type PredictedBug, type Verification } from "./types.js";
+
+/** Label transition per verdict; `predicted` is removed once a verdict is recorded. */
+export const VERDICT_LABEL: Record<Verification["verdict"], string> = {
+  reproduced: LABELS.confirmed,
+  "not-reproduced": LABELS.notReproduced,
+  inconclusive: LABELS.needsHuman,
+};
+
+export interface VerifyTarget {
+  number: number;
+  bug: PredictedBug;
+}
+
+export interface VerifyActions {
+  /** Runs the verifier; throws on runner/setup failure. */
+  verify(issue: VerifyTarget): Promise<Verification>;
+  /** Renders the issue comment for a verdict. */
+  renderComment(issue: VerifyTarget, v: Verification): string;
+  comment(issue: number, body: string): Promise<void>;
+  editLabels(issue: number, add: string[], remove: string[]): Promise<void>;
+  close(issue: number): Promise<void>;
+  log(line: string): void;
+}
+
+export interface VerifyOutcome {
+  /** Issues with a verdict from the model; `applied` = verdict labels recorded on GitHub. */
+  verified: Array<{ issue: number; bug: PredictedBug; verification: Verification; applied: boolean }>;
+  /** Human-readable failures; any entry means the command must exit non-zero. */
+  failures: string[];
+}
+
+/**
+ * Records a verdict on GitHub. `onLabelled` fires once the labels are applied, so
+ * callers know the verdict is committed even if the final close fails.
+ */
+export async function applyVerdict(actions: VerifyActions, issue: VerifyTarget, v: Verification, onLabelled: () => void = () => undefined): Promise<void> {
+  await actions.comment(issue.number, actions.renderComment(issue, v));
+  await actions.editLabels(issue.number, [VERDICT_LABEL[v.verdict]], [LABELS.predicted]);
+  onLabelled();
+  if (v.verdict === "not-reproduced") await actions.close(issue.number);
+}
+
+/** Sequential on purpose: bugs may share state on the deployed env and browsers are heavy. */
+export async function verifyIssuesSequentially(issues: VerifyTarget[], actions: VerifyActions, o: { dryRun: boolean }): Promise<VerifyOutcome> {
+  const outcome: VerifyOutcome = { verified: [], failures: [] };
+  for (const issue of issues) {
+    let verification: Verification;
+    try {
+      verification = await actions.verify(issue);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      actions.log(`[aoa] #${issue.number}: verifier failed, issue left as "${LABELS.predicted}": ${msg}`);
+      outcome.failures.push(`#${issue.number}: verifier failed: ${msg.split("\n")[0]}`);
+      continue;
+    }
+    actions.log(`[aoa] #${issue.number}: ${verification.verdict}`);
+    if (o.dryRun) {
+      outcome.verified.push({ issue: issue.number, bug: issue.bug, verification, applied: false });
+      continue;
+    }
+    let labelled = false;
+    try {
+      await applyVerdict(actions, issue, verification, () => (labelled = true));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      actions.log(`[aoa] #${issue.number}: recording the ${verification.verdict} verdict on GitHub failed: ${msg}`);
+      outcome.failures.push(`#${issue.number}: GitHub update failed: ${msg.split("\n")[0]}`);
+    }
+    outcome.verified.push({ issue: issue.number, bug: issue.bug, verification, applied: labelled });
+  }
+  return outcome;
+}
