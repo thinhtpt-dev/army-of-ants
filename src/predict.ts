@@ -1,3 +1,107 @@
-// CONTRACT STUB — owned by the predict/verify sub-agent. Keep the exported signature.
-import type { ResolvedConfig } from "./types.js";
-export async function predictForPr(_cfg: ResolvedConfig, _pr: string, _o: { dryRun: boolean }): Promise<void> { throw new Error("not implemented"); }
+/**
+ * `aoa predict`: PR diff + KB -> Claude -> predicted bugs -> one GitHub issue
+ * per bug plus a single summary comment on the PR. Re-runs are idempotent:
+ * issues are matched by fingerprint and updated in place.
+ */
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { bugFingerprint, issueTitle, planIssueUpserts, renderBugIssueBody } from "./github/bug-issue-body.js";
+import { createIssue, listBugIssuesForPr, updateIssue } from "./github/bug-issues.js";
+import { ensureLabels } from "./github/labels.js";
+import { renderPrSummary, statusFromLabels, summaryEntriesFromIssues, upsertPrSummaryComment, type SummaryEntry } from "./github/pr-summary-comment.js";
+import { formatPrRef, parsePrRef, repoSlug } from "./github/pr-ref.js";
+import { mapFilesToServices } from "./github/pr-service-mapping.js";
+import { getPrDiff, getPrMeta, truncateDiff } from "./github/pull-requests.js";
+import { searchKb } from "./kb/kb-search.js";
+import { runClaude } from "./llm/claude-runner.js";
+import { buildKbQueries, extractChangedIdentifiers, gatherKbHits } from "./llm/predict-kb-context.js";
+import { buildPredictPrompt } from "./llm/predict-prompt.js";
+import { formatBugsText } from "./report/console-and-comment-formatters.js";
+import { LABELS, PredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
+
+const log = (m: string): void => void process.stderr.write(`${m}\n`);
+
+/**
+ * Canonicalises service names (case-insensitive match to config) and drops bugs
+ * naming an unknown service: verify could not resolve a deployedUrl for them.
+ */
+export function sanitizeBugs(bugs: PredictedBug[], services: Service[], maxBugs: number, warn = log): PredictedBug[] {
+  const byLower = new Map(services.map((s) => [s.name.toLowerCase(), s.name]));
+  const out: PredictedBug[] = [];
+  for (const b of bugs) {
+    const service = byLower.get(b.service.toLowerCase());
+    if (!service) {
+      warn(`[aoa] dropping bug "${b.title}": unknown service "${b.service}"`);
+      continue;
+    }
+    const repro = b.repro.map((s) => ({ ...s, service: byLower.get(s.service.toLowerCase()) ?? s.service }));
+    out.push({ ...b, service, repro });
+  }
+  return out.slice(0, maxBugs);
+}
+
+export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
+  const ref = parsePrRef(pr);
+  const slug = formatPrRef(ref);
+  log(`[aoa] predict ${slug}: loading PR`);
+  const [meta, rawDiff] = await Promise.all([getPrMeta(ref), getPrDiff(ref)]);
+  const { diff, truncated } = truncateDiff(rawDiff);
+  if (truncated) log(`[aoa] diff is ${rawDiff.length} chars; truncated for the prompt`);
+
+  const files = meta.files.map((f) => f.path);
+  const mapping = mapFilesToServices(cfg.services, repoSlug(ref), files);
+  log(`[aoa] services touched: ${mapping.touched.map((s) => s.name).join(", ")}; integration: ${mapping.integration.map((s) => s.name).join(", ") || "none"}`);
+
+  const queries = buildKbQueries({ title: meta.title, body: meta.body, files, identifiers: extractChangedIdentifiers(rawDiff) });
+  const hits = await gatherKbHits(queries, cfg.predict.topK, (q, k) => searchKb(cfg, q, k), log);
+  log(`[aoa] KB: ${queries.length} queries -> ${hits.length} unique hits`);
+
+  const hasKb = existsSync(cfg.kbDir);
+  const prompt = buildPredictPrompt({
+    prSlug: slug, title: meta.title, body: meta.body, baseRef: meta.baseRefName, headRef: meta.headRefName,
+    files, diff, mapping, hits, maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
+  });
+  const prediction = await runClaude(cfg, {
+    label: `predict ${slug}`, prompt, schema: PredictionSchema, tools: "Read,Grep,Glob",
+    addDirs: hasKb ? [cfg.kbDir] : [], cwd: hasKb ? cfg.kbDir : tmpdir(),
+  });
+  const bugs = sanitizeBugs(prediction.bugs, cfg.services, cfg.predict.maxBugs);
+
+  if (o.dryRun) {
+    process.stdout.write(formatBugsText(bugs));
+    process.stdout.write(`\n${JSON.stringify({ pr: slug, bugs: bugs.map((b) => ({ fp: bugFingerprint(ref.number, b), ...b })) }, null, 2)}\n`);
+    return;
+  }
+
+  await ensureLabels(ref);
+  const existing = await listBugIssuesForPr(ref);
+  const existingByNumber = new Map(existing.map((i) => [i.number, i]));
+  const plans = planIssueUpserts(ref.number, bugs, existing.map((i) => ({ number: i.number, fp: i.fp })));
+  const touchedEntries = new Map<number, SummaryEntry>();
+
+  for (const p of plans) {
+    const title = issueTitle(p.bug);
+    const body = renderBugIssueBody(ref.number, p.bug);
+    const baseLabels = [LABELS.root, LABELS.type(p.bug.type)];
+    if (p.existing === undefined) {
+      const n = await createIssue(ref, title, body, [...baseLabels, LABELS.predicted]);
+      log(`[aoa] created issue #${n}: ${p.bug.title}`);
+      touchedEntries.set(n, { issue: n, bug: p.bug, status: "predicted" });
+    } else {
+      // Keep an existing verdict: re-predicting must not reset a verified issue to "predicted".
+      const status = statusFromLabels(existingByNumber.get(p.existing)?.labels ?? []);
+      await updateIssue(ref, p.existing, title, body, status === "predicted" ? [...baseLabels, LABELS.predicted] : baseLabels);
+      log(`[aoa] updated issue #${p.existing}: ${p.bug.title}`);
+      touchedEntries.set(p.existing, { issue: p.existing, bug: p.bug, status });
+    }
+  }
+
+  // Summary = earlier aoa issues for this PR (kept as-is) + this run's issues, built locally to avoid list lag.
+  const entries = [
+    ...summaryEntriesFromIssues(existing).filter((e) => !touchedEntries.has(e.issue)),
+    ...touchedEntries.values(),
+  ].sort((a, b) => a.issue - b.issue);
+  const summary = renderPrSummary(entries);
+  await upsertPrSummaryComment(ref, summary);
+  process.stdout.write(`${summary}\n`);
+}
