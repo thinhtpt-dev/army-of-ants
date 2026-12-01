@@ -33,6 +33,8 @@ export const PredictedBugSchema = z.object({
   evidence: z.array(z.string()).min(1),
   repro: z.array(ReproStepSchema).min(1),
   expected: z.string(),
+  /** Set when this bug is the same as an already-filed issue for this PR (re-predict dedupe). */
+  existingIssue: z.number().int().positive().optional(),
 });
 export type PredictedBug = z.infer<typeof PredictedBugSchema>;
 

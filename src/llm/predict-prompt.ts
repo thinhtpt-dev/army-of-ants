@@ -12,6 +12,8 @@ export interface PredictPromptInput {
   diff: string;
   mapping: ServiceMapping;
   hits: KbHit[];
+  /** Issues already filed for this PR by earlier runs. */
+  existing: { number: number; title: string; state: string }[];
   maxBugs: number;
   kbDir: string;
 }
@@ -56,6 +58,9 @@ ${i.files.map((f) => `- ${f}`).join("\n")}
 ## Knowledge base hits
 The full KB mirror is readable at ${i.kbDir} (use Read/Grep/Glob to follow up on contracts, API specs, past bugs, consumers of changed endpoints).
 ${hits}
+
+## Already filed for this PR
+${i.existing.length ? i.existing.map((e) => `- #${e.number} (${e.state}) ${e.title}`).join("\n") + "\nIf a bug you find is the same defect as one of these, set \`existingIssue\` to that number (keep reporting it so it stays current). Never report two bugs for the same issue. Leave \`existingIssue\` unset for new bugs." : "- none"}
 
 ## Diff
 <diff>

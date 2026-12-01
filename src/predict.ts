@@ -56,10 +56,12 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   const hits = await gatherKbHits(queries, cfg.predict.topK, (q, k) => searchKb(cfg, q, k), log);
   log(`[aoa] KB: ${queries.length} queries -> ${hits.length} unique hits`);
 
+  // Already-filed issues go into the prompt so the model links repeats instead of re-wording them.
+  const existing = await listBugIssuesForPr(ref);
   const hasKb = existsSync(cfg.kbDir);
   const prompt = buildPredictPrompt({
     prSlug: slug, title: meta.title, body: meta.body, baseRef: meta.baseRefName, headRef: meta.headRefName,
-    files, diff, mapping, hits, maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
+    files, diff, mapping, hits, existing: existing.map((i) => ({ number: i.number, title: i.title, state: i.state })), maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
   });
   const prediction = await runClaude(cfg, {
     label: `predict ${slug}`, prompt, schema: PredictionSchema, tools: "Read,Grep,Glob",
@@ -74,7 +76,6 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   }
 
   await ensureLabels(ref);
-  const existing = await listBugIssuesForPr(ref);
   const existingByNumber = new Map(existing.map((i) => [i.number, i]));
   const plans = planIssueUpserts(ref.number, bugs, existing.map((i) => ({ number: i.number, fp: i.fp })));
   const touchedEntries = new Map<number, SummaryEntry>();

@@ -105,13 +105,19 @@ export interface IssueUpsertPlan {
  */
 export function planIssueUpserts(pr: number, bugs: PredictedBug[], existing: ExistingBugIssue[]): IssueUpsertPlan[] {
   const byFp = new Map(existing.map((e) => [e.fp, e.number]));
+  const known = new Set(existing.map((e) => e.number));
   const seen = new Set<string>();
+  const usedIssues = new Set<number>();
   const plans: IssueUpsertPlan[] = [];
-  for (const bug of bugs) {
+  for (const { existingIssue, ...bug } of bugs) {
     const fp = bugFingerprint(pr, bug);
     if (seen.has(fp)) continue;
     seen.add(fp);
-    plans.push({ bug, fp, existing: byFp.get(fp) });
+    // The model's explicit link wins (titles drift between runs); the fingerprint is the fallback.
+    const linked = existingIssue !== undefined && known.has(existingIssue) ? existingIssue : byFp.get(fp);
+    if (linked !== undefined && usedIssues.has(linked)) continue; // two bugs mapped to one issue: keep the first
+    if (linked !== undefined) usedIssues.add(linked);
+    plans.push({ bug, fp, existing: linked });
   }
   return plans;
 }

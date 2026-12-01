@@ -41,6 +41,15 @@ describe("planIssueUpserts", () => {
     expect(plans[0]).toMatchObject({ bug: a, existing: 101 });
     expect(plans[1]).toMatchObject({ bug: b, existing: undefined, fp: bugFingerprint(12, b) });
   });
+
+  it("links a reworded bug to the issue the model names, ignores unknown numbers and strips the link", () => {
+    const reworded = sampleBug({ title: "Zero quantity orders are accepted", existingIssue: 101 });
+    const bogus = sampleBug({ title: "Totally new bug", type: "gap", existingIssue: 999 });
+    const sameIssueAgain = sampleBug({ title: "Qty 0 accepted again", type: "gap", existingIssue: 101 });
+    const plans = planIssueUpserts(12, [reworded, bogus, sameIssueAgain], [{ number: 101, fp: "unrelated-fp" }]);
+    expect(plans.map((p) => p.existing)).toEqual([101, undefined]);
+    expect(plans[0].bug).not.toHaveProperty("existingIssue");
+  });
 });
 
 describe("issue body", () => {
