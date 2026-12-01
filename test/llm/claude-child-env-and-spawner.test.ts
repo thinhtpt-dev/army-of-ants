@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { buildClaudeChildEnv } from "../../src/llm/claude-child-env.js";
-import { nodeSpawner } from "../../src/llm/process-spawner.js";
+import { nodeSpawner, processGroupAlive } from "../../src/llm/process-spawner.js";
 
 describe("buildClaudeChildEnv", () => {
   it("keeps only allowlisted variables", () => {
@@ -37,6 +37,19 @@ describe("nodeSpawner", () => {
     await new Promise((r) => setTimeout(r, 200));
     const left = execFileSync("/bin/sh", ["-c", `pgrep -f '^${marker}$' || true`], { encoding: "utf8" }).trim();
     expect(left).toBe("");
+  });
+});
+
+describe("nodeSpawner after a normal exit", () => {
+  it("terminates stragglers left in the process group by the leader", async () => {
+    // The leader prints its pid (= the group id) and exits at once, leaving a backgrounded sleep in its group.
+    const r = await nodeSpawner({
+      bin: "/bin/sh", args: ["-c", "sleep 41.4242 >/dev/null 2>&1 & echo $$"], input: "", timeoutMs: 5_000, env: { PATH: "/bin:/usr/bin" },
+    });
+    const pgid = Number(r.stdout.trim());
+    expect(pgid).toBeGreaterThan(0);
+    await new Promise((res) => setTimeout(res, 300));
+    expect(processGroupAlive(pgid)).toBe(false);
   });
 });
 

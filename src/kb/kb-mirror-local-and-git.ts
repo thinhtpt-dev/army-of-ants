@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, rmdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { KbSource } from "../types.js";
+import { gitUrlCredentialProblem } from "../url-credential-checks.js";
 import { listAllFiles, walkIndexableFiles } from "./kb-file-filter.js";
 import { kbLog } from "./kb-log.js";
 import { redactUrlCredentials, runCommand } from "./kb-run-command.js";
@@ -48,7 +49,7 @@ export function mirrorLocal(source: LocalSource, dest: string): void {
 }
 
 /** Deletes a mirror dir, refusing anything that is not strictly inside `kbRoot`. */
-function removeMirrorDir(dest: string, kbRoot: string): void {
+export function removeMirrorDir(dest: string, kbRoot: string): void {
   const root = resolve(kbRoot);
   const target = resolve(dest);
   if (!target.startsWith(root + sep)) throw new Error(`refusing to delete ${target}: not inside the KB dir ${root}`);
@@ -62,7 +63,8 @@ export function originUrlChanged(currentOrigin: string, configuredUrl: string): 
 
 /**
  * Shallow clone on first run; afterwards shallow fetch + hard reset to the fetched
- * commit. If the configured URL changed, the old checkout is deleted and re-cloned.
+ * commit. If the configured URL changed, or the checkout's origin still carries
+ * credentials from an older config, the old checkout is deleted and re-cloned.
  */
 export async function mirrorGit(source: GitSource, dest: string, kbRoot: string = dirname(dest)): Promise<void> {
   if (existsSync(dest) && !existsSync(join(dest, ".git"))) {
@@ -71,7 +73,11 @@ export async function mirrorGit(source: GitSource, dest: string, kbRoot: string 
   }
   if (existsSync(dest)) {
     const origin = await runCommand("git", ["remote", "get-url", "origin"], { cwd: dest }).catch(() => "");
-    if (originUrlChanged(origin, source.url)) {
+    if (gitUrlCredentialProblem(origin)) {
+      // An older config stored a credential in .git/config, which predict's model can read: start clean.
+      kbLog(`${source.name}: existing checkout's origin (${redactUrlCredentials(origin.trim())}) holds credentials, re-cloning`);
+      removeMirrorDir(dest, kbRoot);
+    } else if (originUrlChanged(origin, source.url)) {
       kbLog(`${source.name}: origin changed (${redactUrlCredentials(origin.trim()) || "none"} -> ${redactUrlCredentials(source.url)}), re-cloning`);
       removeMirrorDir(dest, kbRoot);
     }

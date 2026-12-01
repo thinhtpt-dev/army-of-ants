@@ -4,10 +4,11 @@
  * curated set of Playwright MCP tools restricted to the deployed origins. It has
  * no Read/Write tools and no curl, and its environment is scrubbed by the runner.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PROBE_FILE_RE, PROBE_MANIFEST_FILE } from "../probe/http-probe-execute.js";
 import type { Service } from "../types.js";
 
 export const PLAYWRIGHT_MCP_PACKAGE = "@playwright/mcp@0.0.86";
@@ -80,23 +81,61 @@ export function probeEnv(services: Service[], artifactDir: string): Record<strin
   return { AOA_ALLOWED_ORIGINS: JSON.stringify(map), AOA_ARTIFACT_DIR: artifactDir };
 }
 
-/** MCP config: pinned, headless, isolated Playwright limited to the deployed origins, output into the artifact dir. */
-export function playwrightMcpConfig(artifactDir: string, origins: string[]): string {
-  const args = ["-y", PLAYWRIGHT_MCP_PACKAGE, "--headless", "--isolated", "--no-webmcp", "--output-dir", artifactDir, "--allowed-origins", origins.join(";")];
+/**
+ * Playwright output sub-folder of an issue's artifact dir. It is also claude's cwd,
+ * so Playwright's file roots (output dir + workspace) both stop there and the
+ * model cannot write next to the probe files or the probe manifest.
+ */
+export const PLAYWRIGHT_OUTPUT_SUBDIR = "playwright";
+export const playwrightOutputDir = (artifactDir: string): string => join(artifactDir, PLAYWRIGHT_OUTPUT_SUBDIR);
+
+/**
+ * MCP config: pinned, headless, isolated Playwright (the `chromium` build from the
+ * ms-playwright cache, not a system Chrome) limited to the deployed origins.
+ */
+export function playwrightMcpConfig(outputDir: string, origins: string[]): string {
+  const args = [
+    "-y", PLAYWRIGHT_MCP_PACKAGE, "--browser", "chromium", "--headless", "--isolated", "--no-webmcp",
+    "--output-dir", outputDir, "--allowed-origins", origins.join(";"),
+  ];
   return JSON.stringify({ mcpServers: { playwright: { command: "npx", args } } }, null, 2);
 }
 
-/** Every file under `dir`, relative to it, sorted: the evidence list is computed, never trusted from the model. */
-export function listArtifactFiles(dir: string): string[] {
+/** Probe files recorded in the probe's manifest that still exist, in recorded order, de-duplicated. */
+function manifestProbeFiles(artifactDir: string): string[] {
+  const manifest = join(artifactDir, PROBE_MANIFEST_FILE);
+  if (!existsSync(manifest)) return [];
+  const files = new Set<string>();
+  for (const line of readFileSync(manifest, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let file: unknown;
+    try {
+      file = (JSON.parse(line) as { file?: unknown }).file;
+    } catch {
+      continue; // a torn line from an interrupted probe is not evidence
+    }
+    if (typeof file === "string" && PROBE_FILE_RE.test(file) && existsSync(join(artifactDir, file))) files.add(file);
+  }
+  return [...files];
+}
+
+/** Every file under `dir`, relative to `root`, sorted. */
+function walkFiles(dir: string, root: string): string[] {
   if (!existsSync(dir)) return [];
   const out: string[] = [];
-  const walk = (d: string): void => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      const full = join(d, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile()) out.push(relative(dir, full));
-    }
-  };
-  walk(dir);
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkFiles(full, root));
+    else if (e.isFile()) out.push(relative(root, full));
+  }
   return out.sort();
+}
+
+/**
+ * Evidence list, computed by aoa, never taken from the model: probe exchanges the
+ * probe recorded in its manifest, then every file in the Playwright output folder
+ * (Playwright tools accept a model-chosen filename, so those names are not proof).
+ */
+export function listArtifactFiles(artifactDir: string): string[] {
+  return [...manifestProbeFiles(artifactDir), ...walkFiles(playwrightOutputDir(artifactDir), artifactDir)];
 }

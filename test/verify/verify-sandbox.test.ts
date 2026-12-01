@@ -52,12 +52,21 @@ describe("verify sandbox", () => {
     expect(() => prepareProbeCommand(join(root, "missing.js"))).toThrow(/pnpm build/);
   });
 
-  it("lists artifact files recursively and relative to the dir", () => {
+  it("lists probe files from the manifest plus every file in the Playwright output dir", () => {
     const dir = mkdtempSync(join(tmpdir(), "aoa-art-"));
-    mkdirSync(join(dir, "shots"));
+    mkdirSync(join(dir, "playwright", "shots"), { recursive: true });
     writeFileSync(join(dir, "probe-001.json"), "{}");
-    writeFileSync(join(dir, "shots", "page.png"), "");
-    expect(listArtifactFiles(dir)).toEqual(["probe-001.json", "shots/page.png"]);
+    writeFileSync(join(dir, "probe-002.json"), "{}");
+    // Not in the manifest: a forged probe file is never listed.
+    writeFileSync(join(dir, "probe-007.json"), "{\"forged\":true}");
+    writeFileSync(join(dir, "notes.txt"), "");
+    writeFileSync(
+      join(dir, "manifest.jsonl"),
+      ['{"file":"probe-002.json"}', '{"file":"probe-001.json"}', '{"file":"probe-002.json"}', '{"file":"../etc/passwd"}', '{"file":"probe-009.json"}', "{torn"].join("\n"),
+    );
+    writeFileSync(join(dir, "playwright", "shots", "page.png"), "");
+    writeFileSync(join(dir, "playwright", "snapshot.md"), "");
+    expect(listArtifactFiles(dir)).toEqual(["probe-002.json", "probe-001.json", "playwright/shots/page.png", "playwright/snapshot.md"]);
     expect(listArtifactFiles(join(dir, "nope"))).toEqual([]);
   });
 });

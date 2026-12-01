@@ -125,6 +125,14 @@ describe("runClaude", () => {
     await expect(runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, ...quiet })).rejects.toThrow(/failed schema validation after 2 attempts/);
   });
 
+  it("makes exactly one attempt with retries: 0 and reports invalid output as a failure", async () => {
+    const spawn = fakeSpawner([envelope({ structured_output: { answer: 1 } }), envelope({ structured_output: { answer: "never used" } })]);
+    await expect(runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, retries: 0, ...quiet }))
+      .rejects.toThrow(/failed schema validation after 1 attempt:/);
+    expect(spawn.calls).toHaveLength(1);
+    await expect(runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, retries: -1, ...quiet })).rejects.toThrow(/non-negative/);
+  });
+
   it("does not retry hard errors", async () => {
     const spawn = fakeSpawner([envelope({ is_error: true, result: "rate limited" })]);
     await expect(runClaude(cfg, { label: "t", prompt: "Q", schema: Answer, tools: "", spawner: spawn, ...quiet })).rejects.toThrow(/rate limited/);

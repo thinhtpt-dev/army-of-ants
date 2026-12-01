@@ -17,6 +17,7 @@ import { searchKb } from "./kb/kb-search.js";
 import { runClaude } from "./llm/claude-runner.js";
 import { buildKbQueries, extractChangedIdentifiers, gatherKbHits } from "./llm/predict-kb-context.js";
 import { buildPredictPrompt } from "./llm/predict-prompt.js";
+import { registerCleanup } from "./process-cleanup-registry.js";
 import { formatBugsText } from "./report/console-and-comment-formatters.js";
 import { LABELS, PredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
 
@@ -39,6 +40,12 @@ export function sanitizeBugs(bugs: PredictedBug[], services: Service[], maxBugs:
     out.push({ ...b, service, repro });
   }
   return out.slice(0, maxBugs);
+}
+
+/** `type:*` labels on an issue other than the bug's current type (left behind when a re-predict changes the type). */
+export function staleTypeLabels(labels: string[], type: PredictedBug["type"]): string[] {
+  const current = LABELS.type(type);
+  return labels.filter((l) => l.startsWith(LABELS.type("")) && l !== current);
 }
 
 export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
@@ -66,6 +73,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   });
   // dontAsk confines Read/Grep/Glob to cwd: the KB mirror, or an empty temp dir when there is none.
   const emptyDir = hasKb ? undefined : mkdtempSync(join(tmpdir(), "aoa-nokb-"));
+  const unregister = emptyDir ? registerCleanup(() => rmSync(emptyDir, { recursive: true, force: true })) : () => undefined;
   let prediction;
   try {
     prediction = await runClaude(cfg, {
@@ -73,6 +81,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     });
   } finally {
     if (emptyDir) rmSync(emptyDir, { recursive: true, force: true });
+    unregister();
   }
   const bugs = sanitizeBugs(prediction.bugs, cfg.services, cfg.predict.maxBugs);
 
@@ -97,8 +106,10 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
       touchedEntries.set(n, { issue: n, bug: p.bug, status: "predicted" });
     } else {
       // Keep an existing verdict: re-predicting must not reset a verified issue to "predicted".
-      const status = statusFromLabels(existingByNumber.get(p.existing)?.labels ?? []);
-      await updateIssue(ref, p.existing, title, body, status === "predicted" ? [...baseLabels, LABELS.predicted] : baseLabels);
+      const labels = existingByNumber.get(p.existing)?.labels ?? [];
+      const status = statusFromLabels(labels);
+      const add = status === "predicted" ? [...baseLabels, LABELS.predicted] : baseLabels;
+      await updateIssue(ref, p.existing, title, body, add, staleTypeLabels(labels, p.bug.type));
       log(`[aoa] updated issue #${p.existing}: ${p.bug.title}`);
       touchedEntries.set(p.existing, { issue: p.existing, bug: p.bug, status });
     }

@@ -101,9 +101,15 @@ export interface IssueUpsertPlan {
 
 /**
  * Decides create-vs-update per predicted bug. Bugs whose fingerprint repeats
- * within the same prediction are dropped so one run never files duplicates.
+ * within the same prediction are dropped so one run never files duplicates; a
+ * second bug mapped to an already-used issue is dropped with a warning.
  */
-export function planIssueUpserts(pr: number, bugs: PredictedBug[], existing: ExistingBugIssue[]): IssueUpsertPlan[] {
+export function planIssueUpserts(
+  pr: number,
+  bugs: PredictedBug[],
+  existing: ExistingBugIssue[],
+  warn: (line: string) => void = (l) => void process.stderr.write(`${l}\n`),
+): IssueUpsertPlan[] {
   const byFp = new Map(existing.map((e) => [e.fp, e.number]));
   const known = new Set(existing.map((e) => e.number));
   const seen = new Set<string>();
@@ -115,7 +121,11 @@ export function planIssueUpserts(pr: number, bugs: PredictedBug[], existing: Exi
     seen.add(fp);
     // The model's explicit link wins (titles drift between runs); the fingerprint is the fallback.
     const linked = existingIssue !== undefined && known.has(existingIssue) ? existingIssue : byFp.get(fp);
-    if (linked !== undefined && usedIssues.has(linked)) continue; // two bugs mapped to one issue: keep the first
+    if (linked !== undefined && usedIssues.has(linked)) {
+      // Two bugs mapped to one issue: keep the first, say so instead of dropping silently.
+      warn(`[aoa] dropping bug "${bug.title}": issue #${linked} is already used by another bug in this prediction`);
+      continue;
+    }
     if (linked !== undefined) usedIssues.add(linked);
     plans.push({ bug, fp, existing: linked });
   }

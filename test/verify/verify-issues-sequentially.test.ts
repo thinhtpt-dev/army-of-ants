@@ -70,6 +70,15 @@ describe("verifyIssuesSequentially", () => {
     expect(out.failures).toHaveLength(1);
   });
 
+  it("treats a toolingFailure result like a runner failure: no comment, no labels, reported", async () => {
+    const tooling: Verification = { ...verdict("inconclusive"), toolingFailure: true, toolingFailureReason: "Playwright MCP tools unavailable" };
+    const { actions, calls } = fakeActions({ 1: tooling, 2: verdict("inconclusive") });
+    const out = await verifyIssuesSequentially([target(1), target(2)], actions, { dryRun: false });
+    expect(calls).toEqual(["comment #2", "labels #2 +needs-human -predicted"]);
+    expect(out.failures).toEqual(["#1: verifier tooling failed: Playwright MCP tools unavailable"]);
+    expect(out.verified.map((v) => v.issue)).toEqual([2]);
+  });
+
   it("makes no GitHub calls in dry-run", async () => {
     const { actions, calls } = fakeActions({ 1: verdict("reproduced") });
     const out = await verifyIssuesSequentially([target(1)], actions, { dryRun: true });

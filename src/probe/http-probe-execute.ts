@@ -3,13 +3,20 @@
  * followed only while they stay on allowed origins, and the full exchange saved
  * as JSON evidence in the artifact directory.
  */
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { assertAllowedUrl, type ProbeRequest } from "./http-probe-request.js";
 
 export type FetchFn = (url: string, init: RequestInit) => Promise<Response>;
 
 export const PROBE_TIMEOUT_MS = 30_000;
+/**
+ * JSON-lines list of the exchanges this probe saved, in the artifact dir. aoa lists
+ * probe evidence from it, so a file the model managed to write elsewhere is never
+ * presented as a probe exchange.
+ */
+export const PROBE_MANIFEST_FILE = "manifest.jsonl";
+export const PROBE_FILE_RE = /^probe-\d+\.json$/;
 export const MAX_REDIRECTS = 5;
 /** Body printed to the model; the saved artifact keeps up to MAX_SAVED_BODY_CHARS. */
 export const MAX_PRINTED_BODY_CHARS = 20 * 1024;
@@ -71,7 +78,7 @@ async function finish(req: ProbeRequest, res: Response, finalUrl: URL, redirects
   };
 }
 
-/** Writes the exchange as `probe-NNN.json`, never overwriting an existing file. */
+/** Writes the exchange as `probe-NNN.json` (never overwriting) and records it in the manifest. */
 export function saveExchange(dir: string, exchange: ProbeExchange): string {
   mkdirSync(dir, { recursive: true });
   const used = readdirSync(dir)
@@ -83,6 +90,7 @@ export function saveExchange(dir: string, exchange: ProbeExchange): string {
     const path = join(dir, `probe-${String(n).padStart(3, "0")}.json`);
     try {
       writeFileSync(path, `${JSON.stringify(exchange, null, 2)}\n`, { flag: "wx" });
+      appendFileSync(join(dir, PROBE_MANIFEST_FILE), `${JSON.stringify({ file: basename(path) })}\n`);
       return path;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

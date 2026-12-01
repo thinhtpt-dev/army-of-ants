@@ -2,7 +2,8 @@
  * Runs `claude -p` as an isolated, schema-constrained worker: no user/project
  * settings, no ambient MCP servers, no session persistence, `dontAsk` permission
  * mode (anything not pre-allowed is denied) and a scrubbed environment. The
- * answer is validated with zod; one retry is made with the validation error fed back.
+ * answer is validated with zod; by default one retry is made with the validation
+ * error fed back (callers whose runs have side effects pass `retries: 0`).
  */
 import { z } from "zod";
 import type { ResolvedConfig } from "../types.js";
@@ -30,10 +31,14 @@ export interface ClaudeRunOptions<S extends z.ZodType> {
   spawner?: Spawner;
   /** Where cost/duration lines go; defaults to stderr. */
   log?: (line: string) => void;
+  /**
+   * Re-runs after invalid structured output, with the validation error appended.
+   * Default 1. Use 0 when a run has side effects (verify executes repro steps).
+   */
+  retries?: number;
 }
 
-/** Total attempts = first try + one retry with the validation error appended. */
-const MAX_ATTEMPTS = 2;
+export const DEFAULT_SCHEMA_RETRIES = 1;
 
 /**
  * zod emits a draft 2020-12 `$schema` URI that the claude CLI's validator does
@@ -74,10 +79,13 @@ export async function runClaude<S extends z.ZodType>(cfg: ResolvedConfig, o: Cla
   const jsonSchema = toCliJsonSchema(o.schema);
   const args = buildClaudeArgs(cfg, o, jsonSchema);
   const env = buildClaudeChildEnv(process.env, o.extraEnv);
+  const retries = o.retries ?? DEFAULT_SCHEMA_RETRIES;
+  if (!Number.isInteger(retries) || retries < 0) throw new Error(`[${o.label}] retries must be a non-negative integer, got ${retries}`);
+  const maxAttempts = retries + 1;
   let prompt = o.prompt;
   let lastError = "";
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const started = Date.now();
     const res = await spawner({ bin: cfg.claude.bin, args, input: prompt, timeoutMs: cfg.claude.timeoutMs, cwd: o.cwd, env });
     let envelope;
@@ -98,8 +106,8 @@ export async function runClaude<S extends z.ZodType>(cfg: ResolvedConfig, o: Cla
       if (parsed.success) return parsed.data;
       lastError = z.prettifyError(parsed.error);
     }
-    log(`[aoa] claude ${o.label}: invalid structured output (${lastError.split("\n")[0]})${attempt < MAX_ATTEMPTS ? ", retrying" : ""}`);
+    log(`[aoa] claude ${o.label}: invalid structured output (${lastError.split("\n")[0]})${attempt < maxAttempts ? ", retrying" : ""}`);
     prompt = `${o.prompt}\n\n---\nYour previous answer was rejected because it did not match the required JSON schema:\n${lastError}\nReturn a corrected answer that satisfies the schema exactly.`;
   }
-  throw new Error(`[${o.label}] claude output failed schema validation after ${MAX_ATTEMPTS} attempts: ${lastError}`);
+  throw new Error(`[${o.label}] claude output failed schema validation after ${maxAttempts} attempt${maxAttempts === 1 ? "" : "s"}: ${lastError}`);
 }

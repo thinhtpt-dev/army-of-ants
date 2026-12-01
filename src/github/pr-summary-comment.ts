@@ -5,8 +5,8 @@
  */
 import { LABELS, type PredictedBug, type Verification } from "../types.js";
 import type { BugIssue } from "./bug-issues.js";
-import { runGh } from "./gh-cli.js";
-import { repoSlug, type PrRef } from "./pr-ref.js";
+import { upsertOwnMarkerComment } from "./own-marker-comment.js";
+import type { PrRef } from "./pr-ref.js";
 
 export const PR_SUMMARY_MARKER = "<!-- aoa:pr-summary -->";
 
@@ -59,56 +59,7 @@ export function renderPrSummary(entries: SummaryEntry[]): string {
   return lines.join("\n");
 }
 
-/** Who aoa posts as: a user login, or (for app/Actions tokens that cannot read /user) any bot account. */
-export type CommentAuthor = { login: string } | { bot: true };
-
-let cachedAuthor: Promise<CommentAuthor> | undefined;
-
-/** `gh api user` once per process; installation tokens get 403 there, so fall back to "a bot". */
-export function currentCommentAuthor(): Promise<CommentAuthor> {
-  cachedAuthor ??= runGh(["api", "user", "--jq", ".login"]).then(
-    (out): CommentAuthor => {
-      const login = out.trim();
-      if (!login) throw new Error("gh api user returned an empty login");
-      return { login };
-    },
-    (e: unknown): CommentAuthor => {
-      // Only the "integration token" answer means "we are an app"; anything else (network, auth) is a real error.
-      if (/HTTP 403|Resource not accessible by integration/i.test(String(e))) return { bot: true };
-      cachedAuthor = undefined;
-      throw e;
-    },
-  );
-  return cachedAuthor;
-}
-
-/**
- * Picks the last marker comment written by `author` from `--jq` line output.
- * Comments by anyone else are ignored even if they carry the marker.
- */
-export function findOwnSummaryCommentId(out: string, author: CommentAuthor): number | undefined {
-  let found: number | undefined;
-  for (const line of out.split("\n")) {
-    if (!line.trim()) continue;
-    const c = JSON.parse(line) as { id: number; body: string | null; login: string | null; type: string | null };
-    if (!c.body?.includes(PR_SUMMARY_MARKER)) continue;
-    const mine = "login" in author ? c.login === author.login : c.type === "Bot";
-    if (mine) found = c.id;
-  }
-  return found;
-}
-
-/** Creates the summary comment, or edits aoa's own existing one carrying the marker. */
+/** Creates the summary comment, or edits aoa's own one (marker + exact author login). */
 export async function upsertPrSummaryComment(ref: PrRef, body: string): Promise<void> {
-  const base = `repos/${repoSlug(ref)}/issues/${ref.number}/comments`;
-  const author = await currentCommentAuthor();
-  // --jq '.[]' emits one compact JSON object per line across all pages.
-  const out = await runGh(["api", base, "--paginate", "--jq", ".[] | {id, body, login: .user.login, type: .user.type}"]);
-  const existingId = findOwnSummaryCommentId(out, author);
-  const input = JSON.stringify({ body });
-  if (existingId !== undefined) {
-    await runGh(["api", "-X", "PATCH", `repos/${repoSlug(ref)}/issues/comments/${existingId}`, "--input", "-"], { input });
-  } else {
-    await runGh(["api", "-X", "POST", base, "--input", "-"], { input });
-  }
+  await upsertOwnMarkerComment(ref, ref.number, PR_SUMMARY_MARKER, body);
 }

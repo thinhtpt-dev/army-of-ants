@@ -68,14 +68,13 @@ export async function createIssue(ref: PrRef, title: string, body: string, label
   return Number(m[1]);
 }
 
-export async function updateIssue(ref: PrRef, issue: number, title: string, body: string, addLabels: string[]): Promise<void> {
+export async function updateIssue(
+  ref: PrRef, issue: number, title: string, body: string, addLabels: string[], removeLabels: string[] = [],
+): Promise<void> {
   const args = ["issue", "edit", String(issue), "-R", repoSlug(ref), "--title", title, "--body-file", "-"];
   if (addLabels.length) args.push("--add-label", addLabels.join(","));
+  if (removeLabels.length) args.push("--remove-label", removeLabels.join(","));
   await runGh(args, { input: body });
-}
-
-export async function commentOnIssue(ref: PrRef, issue: number, body: string): Promise<void> {
-  await runGh(["issue", "comment", String(issue), "-R", repoSlug(ref), "--body-file", "-"], { input: body });
 }
 
 /** Closes as "not planned" (the verdict comment is posted separately, before the labels change). */

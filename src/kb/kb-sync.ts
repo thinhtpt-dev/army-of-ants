@@ -1,4 +1,5 @@
 /** `aoa kb sync`: mirror every configured source into kbDir, then incrementally index it. */
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { KbSource, ResolvedConfig } from "../types.js";
 import { getDefaultEmbedder, type Embedder } from "./kb-embedder.js";
@@ -6,7 +7,7 @@ import { KbIndexStore } from "./kb-index-store.js";
 import { indexSource } from "./kb-indexer.js";
 import { kbLog } from "./kb-log.js";
 import { mirrorIssues } from "./kb-mirror-issues.js";
-import { mirrorGit, mirrorLocal } from "./kb-mirror-local-and-git.js";
+import { mirrorGit, mirrorLocal, removeMirrorDir } from "./kb-mirror-local-and-git.js";
 
 export interface SyncReport { sources: { name: string; files: number; indexed: number; removed: number; skipped: number }[]; durationMs: number }
 
@@ -26,6 +27,19 @@ async function mirrorSource(source: KbSource, dest: string, kbDir: string): Prom
     case "local": return mirrorLocal(source, dest);
     case "git": return mirrorGit(source, dest, kbDir);
     case "issues": return mirrorIssues(source, dest);
+  }
+}
+
+/**
+ * Deletes everything under kbDir that is not a configured source's mirror: predict's
+ * model can Read/Grep all of kbDir, so a deconfigured source must not stay readable.
+ */
+function removeUnconfiguredMirrors(kbDir: string, configured: Set<string>): void {
+  if (!existsSync(kbDir)) return;
+  for (const entry of readdirSync(kbDir)) {
+    if (configured.has(entry)) continue;
+    kbLog(`${entry}: no longer configured, deleting its mirror`);
+    removeMirrorDir(join(kbDir, entry), kbDir);
   }
 }
 
@@ -52,6 +66,7 @@ export async function syncKbWithEmbedder(cfg: ResolvedConfig, embedder: Embedder
       kbLog(`${stale}: no longer configured, dropping from index`);
       for (const path of store.fileHashes(stale).keys()) store.deleteFile(path);
     }
+    removeUnconfiguredMirrors(cfg.kbDir, configured);
     for (const source of sources) {
       try {
         kbLog(`${source.name}: syncing ${source.type} source`);

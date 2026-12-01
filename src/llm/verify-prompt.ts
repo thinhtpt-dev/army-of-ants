@@ -41,9 +41,13 @@ Evidence is captured automatically (probe exchanges and Playwright output); you 
 ## Verdict rules (be strict)
 - "reproduced": you actually OBSERVED the buggy behaviour described in expectBug.
 - "not-reproduced": all steps ran successfully and you observed the expected correct behaviour ("${i.bug.expected.replace(/"/g, "'")}").
-- "inconclusive": anything else — service unreachable, auth required, steps ambiguous or impossible to perform with the tools above, environment differs, or the result is ambiguous. Do not guess.
+- "inconclusive": anything else — service unreachable, auth required, steps ambiguous, environment differs, or the result is ambiguous. Do not guess.
+
+## Tooling failures (not a verdict)
+If your tools themselves could not run — the Playwright MCP tools are missing or the browser fails to launch, or the HTTP probe fails for a reason unrelated to the deployed service (for example it cannot start) — set "toolingFailure": true and explain in "toolingFailureReason", with verdict "inconclusive". aoa then records nothing and retries later. Do NOT set it when the service responds wrongly, errors, or is unreachable: that is about the app or environment, so use the verdict rules above.
 
 Return:
 - observations: what you did and saw, in order (requests, status codes, key response fields, UI states).
-- summary: one or two sentences justifying the verdict.`;
+- summary: one or two sentences justifying the verdict.
+- toolingFailure / toolingFailureReason: only as described under "Tooling failures".`;
 }

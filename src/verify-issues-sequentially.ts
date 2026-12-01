@@ -1,9 +1,11 @@
 /**
  * The per-issue verify state machine, kept free of gh/claude so it is testable.
  *
- * - A verifier failure (spawn error, non-zero exit, timeout, invalid output after
- *   retry) is NOT a verdict: the issue keeps `predicted` and is retried next run.
- * - Only a model-returned `inconclusive` becomes `needs-human`.
+ * - A verifier failure (spawn error, non-zero exit, timeout, invalid output) is NOT
+ *   a verdict: the issue keeps `predicted` and is retried next run.
+ * - A result flagged `toolingFailure` (probe/Playwright could not run) is handled
+ *   the same way: nothing is written to GitHub.
+ * - Only a model-returned `inconclusive` without `toolingFailure` becomes `needs-human`.
  * - GitHub writes go comment -> labels (add verdict, remove `predicted`) -> close.
  *   Removing `predicted` is the commit point; a failure before it leaves the issue
  *   eligible for the next run.
@@ -62,6 +64,12 @@ export async function verifyIssuesSequentially(issues: VerifyTarget[], actions: 
       const msg = e instanceof Error ? e.message : String(e);
       actions.log(`[aoa] #${issue.number}: verifier failed, issue left as "${LABELS.predicted}": ${msg}`);
       outcome.failures.push(`#${issue.number}: verifier failed: ${msg.split("\n")[0]}`);
+      continue;
+    }
+    if (verification.toolingFailure) {
+      const reason = verification.toolingFailureReason?.trim() || "no reason given";
+      actions.log(`[aoa] #${issue.number}: verifier tooling failed, issue left as "${LABELS.predicted}": ${reason}`);
+      outcome.failures.push(`#${issue.number}: verifier tooling failed: ${reason.split("\n")[0]}`);
       continue;
     }
     actions.log(`[aoa] #${issue.number}: ${verification.verdict}`);

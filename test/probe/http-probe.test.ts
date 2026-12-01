@@ -86,7 +86,9 @@ describe("probe execution", () => {
     expect(saved.request).toMatchObject({ method: "POST", body: '{"qty":0}' });
     expect(saved.response).toMatchObject({ status: 201, body: '{"id":1}' });
     await run(["GET", "/orders/1"], f, first.dir);
-    expect(readdirSync(first.dir).sort()).toEqual(["probe-001.json", "probe-002.json"]);
+    expect(readdirSync(first.dir).sort()).toEqual(["manifest.jsonl", "probe-001.json", "probe-002.json"]);
+    // The manifest is the only source aoa trusts for probe evidence.
+    expect(readFileSync(join(first.dir, "manifest.jsonl"), "utf8")).toBe('{"file":"probe-001.json"}\n{"file":"probe-002.json"}\n');
   });
 
   it("truncates the printed body at 20KB but saves it whole", async () => {

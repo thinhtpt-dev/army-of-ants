@@ -3,7 +3,8 @@ import { renderBugIssueBody } from "../../src/github/bug-issue-body.js";
 import { issueListPath, parseBugIssueLines } from "../../src/github/bug-issues.js";
 import { OUTPUT_LIMIT_ERROR } from "../../src/github/gh-cli.js";
 import { assembleDiffFromFiles, getPrDiffWithFallback, isDiffTooLargeError, type GhRunner } from "../../src/github/pr-diff-with-file-patch-fallback.js";
-import { findOwnSummaryCommentId, PR_SUMMARY_MARKER } from "../../src/github/pr-summary-comment.js";
+import { findOwnMarkerCommentId } from "../../src/github/own-marker-comment.js";
+import { PR_SUMMARY_MARKER } from "../../src/github/pr-summary-comment.js";
 import { sampleBug } from "./sample-bug-fixture.js";
 
 const ref = { owner: "acme", repo: "shop", number: 12 };
@@ -33,19 +34,23 @@ describe("issue listing via gh api --paginate", () => {
 
 describe("PR summary comment author filter", () => {
   const out = [
-    line({ id: 1, body: `${PR_SUMMARY_MARKER}\nmine`, login: "aoa-bot", type: "User" }),
-    line({ id: 2, body: `${PR_SUMMARY_MARKER}\nspoofed`, login: "mallory", type: "User" }),
-    line({ id: 3, body: "unrelated", login: "aoa-bot", type: "User" }),
-    line({ id: 4, body: `${PR_SUMMARY_MARKER}\nactions`, login: "github-actions[bot]", type: "Bot" }),
+    line({ id: 1, body: `${PR_SUMMARY_MARKER}\nmine`, login: "aoa-bot" }),
+    line({ id: 2, body: `${PR_SUMMARY_MARKER}\nspoofed`, login: "mallory" }),
+    line({ id: 3, body: "unrelated", login: "aoa-bot" }),
+    line({ id: 4, body: `${PR_SUMMARY_MARKER}\nactions`, login: "github-actions[bot]" }),
+    line({ id: 5, body: `${PR_SUMMARY_MARKER}\nother app`, login: "other-app[bot]" }),
   ].join("\n");
 
-  it("only matches marker comments by the authenticated login", () => {
-    expect(findOwnSummaryCommentId(out, { login: "aoa-bot" })).toBe(1);
-    expect(findOwnSummaryCommentId(out, { login: "someone-else" })).toBeUndefined();
+  it("only matches marker comments by the exact login", () => {
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "aoa-bot")).toBe(1);
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "someone-else")).toBeUndefined();
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "AOA-BOT")).toBeUndefined();
   });
 
-  it("matches only bot-authored marker comments for app tokens", () => {
-    expect(findOwnSummaryCommentId(out, { bot: true })).toBe(4);
+  it("matches a bot only by its exact [bot] login, never any bot", () => {
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "github-actions[bot]")).toBe(4);
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "other-app[bot]")).toBe(5);
+    expect(findOwnMarkerCommentId(out, PR_SUMMARY_MARKER, "github-actions")).toBeUndefined();
   });
 });
 

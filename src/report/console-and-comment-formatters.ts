@@ -39,12 +39,15 @@ const VERDICT_HEADLINE: Record<Verification["verdict"], string> = {
   inconclusive: "🟡 **Inconclusive** — the verifier could not reach a reliable verdict; a human should check.",
 };
 
+/** Hidden marker of the verdict comment; re-runs edit aoa's own marked comment instead of posting another. */
+export const VERIFICATION_MARKER = "<!-- aoa:verification -->";
+
 /** Issue comment posted by `aoa verify`. Artifact paths are local to the machine that ran verify. */
 export function renderVerificationComment(v: Verification, artifactDir: string): string {
   const obs = v.observations.length ? v.observations.map((o, i) => `${i + 1}. ${o}`).join("\n") : "_none recorded_";
   const arts = v.artifacts.length ? v.artifacts.map((a) => `- \`${a}\``).join("\n") : "_none_";
   return [
-    "<!-- aoa:verification -->",
+    VERIFICATION_MARKER,
     VERDICT_HEADLINE[v.verdict],
     "",
     `**Summary:** ${v.summary}`,

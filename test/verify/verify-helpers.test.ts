@@ -61,7 +61,10 @@ describe("verify prompt + MCP config", () => {
     const c = JSON.parse(playwrightMcpConfig("/art/7", ["https://o.example.com", "http://localhost:3000"]));
     expect(c.mcpServers.playwright).toEqual({
       command: "npx",
-      args: ["-y", "@playwright/mcp@0.0.86", "--headless", "--isolated", "--no-webmcp", "--output-dir", "/art/7", "--allowed-origins", "https://o.example.com;http://localhost:3000"],
+      args: [
+        "-y", "@playwright/mcp@0.0.86", "--browser", "chromium", "--headless", "--isolated", "--no-webmcp",
+        "--output-dir", "/art/7", "--allowed-origins", "https://o.example.com;http://localhost:3000",
+      ],
     });
   });
 });

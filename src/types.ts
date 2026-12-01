@@ -3,6 +3,7 @@
  * so changes here ripple through KB, predict, verify and GitHub layers.
  */
 import { z } from "zod";
+import { deployedUrlProblem, gitUrlCredentialProblem } from "./url-credential-checks.js";
 
 /** Bug categories the predictor is allowed to emit. */
 export const BUG_TYPES = ["ui-ux", "performance", "gap", "edge-case"] as const;
@@ -51,6 +52,12 @@ export const VerificationSchema = z.object({
   /** Evidence files (relative to the artifact dir), listed by aoa after the run; never taken from the model. */
   artifacts: z.array(z.string()).default([]),
   summary: z.string(),
+  /**
+   * Set by the model when its own tools (HTTP probe, Playwright MCP, browser) could not
+   * run, as opposed to the app misbehaving. Treated like a runner failure: no verdict.
+   */
+  toolingFailure: z.boolean().optional(),
+  toolingFailureReason: z.string().optional(),
 });
 export type Verification = z.infer<typeof VerificationSchema>;
 
@@ -61,7 +68,16 @@ export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 /** ---- Config (army-of-ants.yml) ---- */
 export const KbSourceSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("local"), name: z.string(), path: z.string(), include: z.array(z.string()).optional() }),
-  z.object({ type: z.literal("git"), name: z.string(), url: z.string(), ref: z.string().optional(), include: z.array(z.string()).optional() }),
+  z.object({
+    type: z.literal("git"),
+    name: z.string(),
+    url: z.string().superRefine((url, ctx) => {
+      const problem = gitUrlCredentialProblem(url);
+      if (problem) ctx.addIssue({ code: "custom", message: `git source url ${problem}` });
+    }),
+    ref: z.string().optional(),
+    include: z.array(z.string()).optional(),
+  }),
   z.object({
     type: z.literal("issues"),
     name: z.string(),
@@ -78,7 +94,10 @@ export const ServiceSchema = z.object({
   repo: z.string().optional(),
   /** Sub-directory inside the repo owned by this service (monorepo support). */
   path: z.string().optional(),
-  deployedUrl: z.string().url(),
+  deployedUrl: z.string().superRefine((url, ctx) => {
+    const problem = deployedUrlProblem(url);
+    if (problem) ctx.addIssue({ code: "custom", message: `deployedUrl ${problem}` });
+  }),
   description: z.string().optional(),
   /** Names of services this one calls or is called by. */
   integratesWith: z.array(z.string()).default([]),

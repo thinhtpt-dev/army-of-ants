@@ -2,26 +2,27 @@
  * `aoa verify`: after merge + deploy, re-run each predicted bug's repro steps
  * against the deployed services (HTTP probe + Playwright MCP via a sandboxed
  * Claude), then comment on, label and close/keep the issues and refresh the PR
- * summary comment. Exits non-zero if any issue could not be verified or recorded.
+ * summary comment. A preflight proves the tooling works before any GitHub write.
+ * Exits non-zero if any issue could not be verified or recorded.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeIssue, commentOnIssue, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
-import { editIssueLabels, ensureLabels } from "./github/labels.js";
+import { closeIssue, listBugIssuesForPr, type BugIssue } from "./github/bug-issues.js";
+import { ensureLabels } from "./github/labels.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
 import { formatPrRef, parsePrRef, type PrRef } from "./github/pr-ref.js";
 import { getPrMeta, isMerged } from "./github/pull-requests.js";
-import { runClaude } from "./llm/claude-runner.js";
-import { buildVerifyPrompt } from "./llm/verify-prompt.js";
-import {
-  deployedOrigins, listArtifactFiles, playwrightMcpConfig, prepareProbeCommand, probeEnv, verifyAllowedTools, verifyDisallowedTools,
-} from "./llm/verify-sandbox.js";
-import { formatVerdictTable, renderVerificationComment } from "./report/console-and-comment-formatters.js";
-import { LABELS, VerifierOutputSchema, type PredictedBug, type ResolvedConfig, type Verification } from "./types.js";
-import { verifyIssuesSequentially, type VerifyActions, type VerifyTarget } from "./verify-issues-sequentially.js";
+import { prepareProbeCommand } from "./llm/verify-sandbox.js";
+import { registerCleanup } from "./process-cleanup-registry.js";
+import { formatVerdictTable } from "./report/console-and-comment-formatters.js";
+import { LABELS, type PredictedBug, type ResolvedConfig } from "./types.js";
+import { verifyIssuesSequentially, type VerifyOutcome } from "./verify-issues-sequentially.js";
+import { runVerifyPreflight } from "./verify-preflight.js";
+import { realVerifyActions } from "./verify-real-actions.js";
 
 export { VERDICT_LABEL } from "./verify-issues-sequentially.js";
+export { artifactDirFor } from "./verify-real-actions.js";
 
 const log = (m: string): void => void process.stderr.write(`${m}\n`);
 
@@ -34,11 +35,10 @@ export function selectIssuesToVerify(issues: BugIssue[]): Array<BugIssue & { bug
   });
 }
 
-export const artifactDirFor = (cfg: ResolvedConfig, ref: PrRef, issue: number): string =>
-  join(cfg.home, "artifacts", `${ref.owner}-${ref.repo}-${ref.number}`, String(issue));
-
-/** Keeps the operator's home path out of public comments. */
-const displayPath = (p: string): string => (p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
+/** Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`. */
+export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
+  return issues.filter((i) => i.state === "OPEN" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted));
+}
 
 export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean; allowUnmerged: boolean }): Promise<void> {
   const ref = parsePrRef(pr);
@@ -50,28 +50,34 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
 
   const all = await listBugIssuesForPr(ref);
   const todo = selectIssuesToVerify(all);
-  if (!todo.length) {
+  const toClose = selectIssuesToClose(all);
+  if (!todo.length && !toClose.length) {
     log(`[aoa] verify ${slug}: no issues awaiting verification`);
     return;
   }
-  log(`[aoa] verify ${slug}: ${todo.length} bug(s) to verify`);
+  log(`[aoa] verify ${slug}: ${todo.length} bug(s) to verify, ${toClose.length} not-reproduced issue(s) to close`);
 
+  const outcome: VerifyOutcome = { verified: [], failures: [] };
   // Setup failures abort before any issue is touched.
-  const probe = prepareProbeCommand();
+  const probe = todo.length ? prepareProbeCommand() : undefined;
+  const unregisterProbe = probe ? registerCleanup(probe.cleanup) : () => undefined;
   try {
-    if (!o.dryRun) await ensureLabels(ref); // labels may have been deleted since predict ran
-  } catch (e) {
-    probe.cleanup();
-    throw e;
-  }
-  const mcpDir = mkdtempSync(join(tmpdir(), "aoa-mcp-"));
-  let outcome;
-  try {
-    const actions = realVerifyActions(cfg, ref, slug, probe.path, mcpDir);
-    outcome = await verifyIssuesSequentially(todo, actions, { dryRun: o.dryRun });
+    if (probe) {
+      const problems = await runVerifyPreflight({ services: cfg.services, probePath: probe.path, bugs: todo.map((i) => i.bug) });
+      if (problems.length) {
+        throw new Error(`verify ${slug}: preflight failed, no issue was touched; fix the setup and re-run:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+      }
+      if (!o.dryRun) await ensureLabels(ref); // labels may have been deleted since predict ran
+    }
+    await closeLeftovers(ref, toClose, o.dryRun, outcome);
+    if (probe) {
+      const result = await verifyWithTempMcpDir(cfg, ref, slug, probe.path, todo, o.dryRun);
+      outcome.verified.push(...result.verified);
+      outcome.failures.push(...result.failures);
+    }
   } finally {
-    rmSync(mcpDir, { recursive: true, force: true });
-    probe.cleanup();
+    probe?.cleanup();
+    unregisterProbe();
   }
 
   if (!o.dryRun) {
@@ -90,33 +96,32 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
   }
 }
 
-function realVerifyActions(cfg: ResolvedConfig, ref: PrRef, slug: string, probePath: string, mcpDir: string): VerifyActions {
-  const origins = deployedOrigins(cfg.services);
-  return {
-    log,
-    verify: async (issue: VerifyTarget): Promise<Verification> => {
-      const artifactDir = artifactDirFor(cfg, ref, issue.number);
-      // Fresh dir per run: the artifact list is "files present after this run", so stale files must not leak in.
-      rmSync(artifactDir, { recursive: true, force: true });
-      mkdirSync(artifactDir, { recursive: true });
-      const mcpConfigPath = join(mcpDir, `playwright-${issue.number}.json`);
-      writeFileSync(mcpConfigPath, playwrightMcpConfig(artifactDir, origins));
-      const out = await runClaude(cfg, {
-        label: `verify ${slug} #${issue.number}`,
-        prompt: buildVerifyPrompt({ issue: issue.number, bug: issue.bug, services: cfg.services, probePath }),
-        schema: VerifierOutputSchema,
-        tools: "Bash",
-        allowedTools: verifyAllowedTools(probePath),
-        disallowedTools: verifyDisallowedTools(),
-        mcpConfigPath,
-        cwd: artifactDir,
-        extraEnv: probeEnv(cfg.services, artifactDir),
-      });
-      return { ...out, artifacts: listArtifactFiles(artifactDir) };
-    },
-    renderComment: (issue, v) => renderVerificationComment(v, displayPath(artifactDirFor(cfg, ref, issue.number))),
-    comment: (issue, body) => commentOnIssue(ref, issue, body),
-    editLabels: (issue, add, remove) => editIssueLabels(ref, issue, add, remove),
-    close: (issue) => closeIssue(ref, issue),
-  };
+/** Closes not-reproduced issues left open by a failed close; no model run is needed. */
+async function closeLeftovers(ref: PrRef, issues: BugIssue[], dryRun: boolean, outcome: VerifyOutcome): Promise<void> {
+  for (const i of issues) {
+    if (dryRun) {
+      log(`[aoa] #${i.number}: not reproduced but still open; would close it`);
+      continue;
+    }
+    try {
+      await closeIssue(ref, i.number);
+      log(`[aoa] #${i.number}: closed (not reproduced in an earlier run)`);
+    } catch (e) {
+      outcome.failures.push(`#${i.number}: closing the not-reproduced issue failed: ${(e as Error).message.split("\n")[0]}`);
+    }
+  }
+}
+
+async function verifyWithTempMcpDir(
+  cfg: ResolvedConfig, ref: PrRef, slug: string, probePath: string, todo: Array<BugIssue & { bug: PredictedBug }>, dryRun: boolean,
+): Promise<VerifyOutcome> {
+  const mcpDir = mkdtempSync(join(tmpdir(), "aoa-mcp-"));
+  const removeMcpDir = (): void => rmSync(mcpDir, { recursive: true, force: true });
+  const unregister = registerCleanup(removeMcpDir);
+  try {
+    return await verifyIssuesSequentially(todo, realVerifyActions(cfg, ref, slug, probePath, mcpDir, log), { dryRun });
+  } finally {
+    removeMcpDir();
+    unregister();
+  }
 }
