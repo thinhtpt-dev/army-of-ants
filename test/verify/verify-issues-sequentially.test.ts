@@ -46,6 +46,12 @@ describe("verifyIssuesSequentially", () => {
     expect(out.verified.map((v) => [v.issue, v.applied])).toEqual([[1, true], [2, true], [3, true]]);
   });
 
+  it("a re-verify replaces the older verdict label instead of keeping both", async () => {
+    const { actions, calls } = fakeActions({ 1: verdict("reproduced") });
+    await verifyIssuesSequentially([{ ...target(1), labels: ["bug-first", "predicted", "bug-not-reproduced"] }], actions, { dryRun: false });
+    expect(calls).toEqual(["comment #1", "labels #1 +bug-confirmed -predicted,bug-not-reproduced"]);
+  });
+
   it("leaves an issue untouched when the runner throws, continues, and reports the failure", async () => {
     const { actions, calls } = fakeActions({ 1: new Error("claude timed out after 600000ms"), 2: verdict("reproduced") });
     const out = await verifyIssuesSequentially([target(1), target(2)], actions, { dryRun: false });

@@ -36,9 +36,13 @@ export function selectIssuesToVerify(issues: BugIssue[]): Array<BugIssue & { bug
   });
 }
 
-/** Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`. */
+/**
+ * Recorded `not-reproduced` verdicts whose close failed in an earlier run: still open, no `predicted`,
+ * and no other verdict label (a confirmed or needs-human result is never auto-closed).
+ */
 export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
-  return issues.filter((i) => i.state === "OPEN" && i.labels.includes(LABELS.notReproduced) && !i.labels.includes(LABELS.predicted));
+  const blockers = [LABELS.predicted, LABELS.confirmed, LABELS.needsHuman];
+  return issues.filter((i) => i.state === "OPEN" && i.labels.includes(LABELS.notReproduced) && !blockers.some((l) => i.labels.includes(l)));
 }
 
 /**

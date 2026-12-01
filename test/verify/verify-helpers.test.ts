@@ -30,6 +30,8 @@ describe("selectIssuesToClose", () => {
       issue(1, ["bug-first", "bug-not-reproduced"]),
       { ...issue(3, ["bug-first", "bug-not-reproduced"]), state: "CLOSED" },
       issue(4, ["bug-first", "bug-not-reproduced", "predicted"]),
+      issue(5, ["bug-first", "bug-not-reproduced", "bug-confirmed"]),
+      issue(6, ["bug-first", "bug-not-reproduced", "needs-human"]),
     ]);
     expect(picked.map((i) => i.number)).toEqual([1]);
   });

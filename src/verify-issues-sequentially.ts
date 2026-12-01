@@ -22,6 +22,8 @@ export const VERDICT_LABEL: Record<Verification["verdict"], string> = {
 export interface VerifyTarget {
   number: number;
   bug: PredictedBug;
+  /** Current labels; an older verdict label (from a re-verify) is replaced, never kept alongside. */
+  labels?: string[];
 }
 
 export interface VerifyActions {
@@ -48,7 +50,9 @@ export interface VerifyOutcome {
  */
 export async function applyVerdict(actions: VerifyActions, issue: VerifyTarget, v: Verification, onLabelled: () => void = () => undefined): Promise<void> {
   await actions.comment(issue.number, actions.renderComment(issue, v));
-  await actions.editLabels(issue.number, [VERDICT_LABEL[v.verdict]], [LABELS.predicted]);
+  const verdictLabel = VERDICT_LABEL[v.verdict];
+  const olderVerdicts = (issue.labels ?? []).filter((l) => Object.values(VERDICT_LABEL).includes(l) && l !== verdictLabel);
+  await actions.editLabels(issue.number, [verdictLabel], [LABELS.predicted, ...olderVerdicts]);
   onLabelled();
   if (v.verdict === "not-reproduced") await actions.close(issue.number);
 }
