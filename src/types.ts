@@ -86,8 +86,8 @@ export const VerifierOutputSchema = VerificationSchema.omit({ artifacts: true })
 export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 
 /** ---- Config (army-of-ants.yml) ---- */
-/** A GitHub `owner/name` slug. */
-export const REPO_SLUG_RE = /^[\w.-]+\/[\w.-]+$/;
+/** A GitHub `owner/name` slug; `.` and `..` are not valid names. */
+export const REPO_SLUG_RE = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const KbSourceSchema = z.discriminatedUnion("type", [
   z.object({
