@@ -9,6 +9,7 @@ export function formatBugsText(bugs: PredictedBug[]): string {
     return [
       `${i + 1}. [${b.type}] (${b.severity}) ${b.service}: ${b.title}`,
       `   why: ${b.rationale}`,
+      ...(b.hiddenness ? [`   hiddenness: ${b.hiddenness}${b.whyHidden ? ` — ${b.whyHidden}` : ""}`] : []),
       `   evidence: ${b.evidence.join(", ")}`,
       "   repro:",
       ...steps,

@@ -16,11 +16,14 @@ import { mapFilesToServices } from "./github/pr-service-mapping.js";
 import { getPrDiff, getPrMeta, truncateDiff } from "./github/pull-requests.js";
 import { searchKb } from "./kb/kb-search.js";
 import { runClaude } from "./llm/claude-runner.js";
-import { buildKbQueries, extractChangedIdentifiers, gatherKbHits } from "./llm/predict-kb-context.js";
+import { contractTermsFromDiff } from "./llm/predict-changed-contract-terms.js";
+import { scanConsumers, type ConsumerSnippet } from "./llm/predict-consumer-scan.js";
+import { buildKbQueries, extractChangedIdentifiers, gatherKbHits, gatherPastIncidents, issueSourceNames } from "./llm/predict-kb-context.js";
 import { buildPredictPrompt } from "./llm/predict-prompt.js";
+import { applyHiddennessPolicy } from "./predict-hiddenness-policy.js";
 import { registerCleanup } from "./process-cleanup-registry.js";
 import { formatBugsText } from "./report/console-and-comment-formatters.js";
-import { BUG_TYPES, LABELS, PredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
+import { BUG_TYPES, LABELS, ModelPredictionSchema, type PredictedBug, type ResolvedConfig, type Service } from "./types.js";
 
 const log = (m: string): void => void process.stderr.write(`${m}\n`);
 
@@ -54,6 +57,16 @@ export function staleTypeLabels(labels: string[], type: PredictedBug["type"]): s
   return labels.filter((l) => ours.has(l.toLowerCase()) && l.toLowerCase() !== current);
 }
 
+/** Consumer scan of the KB mirror; a failure only costs this prompt section. */
+function findConsumers(cfg: ResolvedConfig, files: string[], diff: string): ConsumerSnippet[] {
+  try {
+    return scanConsumers({ kbDir: cfg.kbDir, sources: cfg.kb.sources, changedFiles: files, terms: contractTermsFromDiff(diff) });
+  } catch (e) {
+    log(`[aoa] consumer scan failed, continuing without it: ${(e as Error).message}`);
+    return [];
+  }
+}
+
 export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
   const ref = parsePrRef(pr);
   const slug = formatPrRef(ref);
@@ -69,15 +82,21 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   log(`[aoa] services touched: ${mapping.touched.map((s) => s.name).join(", ")}; integration: ${mapping.integration.map((s) => s.name).join(", ") || "none"}`);
 
   const queries = buildKbQueries({ title: meta.title, body: meta.body, files, identifiers: extractChangedIdentifiers(rawDiff) });
-  const hits = await gatherKbHits(queries, cfg.predict.topK, (q, k) => searchKb(cfg, q, k), log);
-  log(`[aoa] KB: ${queries.length} queries -> ${hits.length} unique hits`);
+  const search = (q: string, k: number) => searchKb(cfg, q, k);
+  const allHits = await gatherKbHits(queries, cfg.predict.topK, search, log);
+  // Issue-source hits are shown as past incidents, not repeated among the general hits.
+  const issueSources = issueSourceNames(cfg.kb.sources);
+  const hits = allHits.filter((h) => !issueSources.has(h.source));
+  const incidents = await gatherPastIncidents(queries, allHits, issueSources, cfg.predict.topK, search, log);
+  const consumers = findConsumers(cfg, files, rawDiff);
+  log(`[aoa] KB: ${queries.length} queries -> ${hits.length} hits, ${incidents.length} past incidents, ${consumers.length} consumer snippets`);
 
   // Already-filed issues go into the prompt so the model links repeats instead of re-wording them.
   const existing = await listBugIssuesForPr(ref);
   const hasKb = existsSync(cfg.kbDir);
   const prompt = buildPredictPrompt({
     prSlug: slug, title: meta.title, body: meta.body, baseRef: meta.baseRefName, headRef: meta.headRefName,
-    files, diff, mapping, hits, existing: existing.map((i) => ({ number: i.number, title: i.title, state: i.state })), maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
+    files, diff, mapping, hits, consumers, incidents, existing: existing.map((i) => ({ number: i.number, title: i.title, state: i.state })), maxBugs: cfg.predict.maxBugs, kbDir: hasKb ? cfg.kbDir : "(no KB mirror on this machine)",
   });
   // dontAsk confines Read/Grep/Glob to cwd: the KB mirror, or an empty temp dir when there is none.
   const emptyDir = hasKb ? undefined : mkdtempSync(join(tmpdir(), "aoa-nokb-"));
@@ -85,13 +104,14 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   let prediction;
   try {
     prediction = await runClaude(cfg, {
-      label: `predict ${slug}`, prompt, schema: PredictionSchema, tools: "Read,Grep,Glob", cwd: emptyDir ?? cfg.kbDir,
+      label: `predict ${slug}`, prompt, schema: ModelPredictionSchema, tools: "Read,Grep,Glob", cwd: emptyDir ?? cfg.kbDir,
     });
   } finally {
     if (emptyDir) rmSync(emptyDir, { recursive: true, force: true });
     unregister();
   }
-  const bugs = sanitizeBugs(prediction.bugs, cfg.services, cfg.predict.maxBugs);
+  // Hiddenness first: it orders needs-context bugs ahead, so the maxBugs cap keeps them.
+  const bugs = sanitizeBugs(applyHiddennessPolicy(prediction.bugs, files, cfg.predict.maxObvious, log), cfg.services, cfg.predict.maxBugs);
 
   if (o.dryRun) {
     process.stdout.write(formatBugsText(bugs));

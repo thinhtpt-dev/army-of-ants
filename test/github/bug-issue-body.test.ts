@@ -61,6 +61,15 @@ describe("issue body", () => {
     expect(parseBugIssueBody(body)).toEqual({ pr: 12, fp: bugFingerprint(12, bug), bug });
   });
 
+  it("shows why a diff-only review misses the bug, only when whyHidden is set", () => {
+    const bug = sampleBug({ hiddenness: "needs-context", whyHidden: "The web client still sends `quantity`." });
+    const body = renderBugIssueBody(12, bug);
+    expect(body).toContain("### Why a diff-only review misses this\nThe web client still sends `quantity`.");
+    expect(body).toContain("**Hiddenness:** needs-context");
+    expect(parseBugIssueBody(body)?.bug).toEqual(bug);
+    expect(renderBugIssueBody(12, sampleBug())).not.toContain("diff-only review");
+  });
+
   it("returns null for bodies without the marker", () => {
     expect(parseBugIssueBody("plain issue")).toBeNull();
   });

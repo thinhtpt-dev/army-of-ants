@@ -8,6 +8,12 @@ import { deployedUrlProblem, gitUrlCredentialProblem } from "./url-credential-ch
 /** Bug categories the predictor is allowed to emit. */
 export const BUG_TYPES = ["ui-ux", "performance", "gap", "edge-case"] as const;
 export const SEVERITIES = ["low", "medium", "high", "critical"] as const;
+/**
+ * Whether a reviewer reading only the diff could spot the bug ("diff-visible"), or it
+ * needs code, data or history outside the diff to see ("needs-context").
+ */
+export const HIDDENNESS = ["diff-visible", "needs-context"] as const;
+export type Hiddenness = (typeof HIDDENNESS)[number];
 
 /** One executable reproduction step the verifier agent can run against a deployed env. */
 export const ReproStepSchema = z.object({
@@ -36,6 +42,10 @@ export const PredictedBugSchema = z.object({
   expected: z.string(),
   /** Set when this bug is the same as an already-filed issue for this PR (re-predict dedupe). */
   existingIssue: z.number().int().positive().optional(),
+  /** Optional so issue bodies filed before this field existed still parse. */
+  hiddenness: z.enum(HIDDENNESS).optional(),
+  /** Why a reviewer reading only the diff would miss this bug. */
+  whyHidden: z.string().optional(),
 });
 export type PredictedBug = z.infer<typeof PredictedBugSchema>;
 
@@ -43,6 +53,18 @@ export const PredictionSchema = z.object({
   bugs: z.array(PredictedBugSchema).max(8),
 });
 export type Prediction = z.infer<typeof PredictionSchema>;
+
+/**
+ * Stricter schema for what the predictor model returns: new predictions must classify
+ * every bug. Its output is assignable to PredictedBug, so the rest of predict is unchanged.
+ */
+export const ModelPredictedBugSchema = PredictedBugSchema.extend({
+  hiddenness: z.enum(HIDDENNESS),
+  whyHidden: z.string().min(1),
+});
+export const ModelPredictionSchema = z.object({
+  bugs: z.array(ModelPredictedBugSchema).max(8),
+});
 
 export const VERDICTS = ["reproduced", "not-reproduced", "inconclusive"] as const;
 export const VerificationSchema = z.object({
@@ -110,8 +132,13 @@ export const ConfigSchema = z.object({
   services: z.array(ServiceSchema).min(1),
   kb: z.object({ sources: z.array(KbSourceSchema).default([]) }).default({ sources: [] }),
   predict: z
-    .object({ maxBugs: z.number().int().min(1).max(8).default(8), topK: z.number().int().positive().default(12) })
-    .default({ maxBugs: 8, topK: 12 }),
+    .object({
+      maxBugs: z.number().int().min(1).max(8).default(8),
+      topK: z.number().int().positive().default(12),
+      /** Most "diff-visible" bugs kept per run; a code-review agent already covers those. */
+      maxObvious: z.number().int().min(0).max(8).default(2),
+    })
+    .default({ maxBugs: 8, topK: 12, maxObvious: 2 }),
   claude: z
     .object({ bin: z.string().default("claude"), model: z.string().optional(), timeoutMs: z.number().int().default(600_000) })
     .default({ bin: "claude", timeoutMs: 600_000 }),

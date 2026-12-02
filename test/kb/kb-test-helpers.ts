@@ -9,7 +9,7 @@ export function makeTempConfig(sources: KbSource[], root = mkdtempSync(join(tmpd
   return {
     services: [{ name: "api", deployedUrl: "http://localhost:4001", integratesWith: [] }],
     kb: { sources },
-    predict: { maxBugs: 8, topK: 12 },
+    predict: { maxBugs: 8, topK: 12, maxObvious: 2 },
     claude: { bin: "claude", timeoutMs: 600_000 },
     home,
     kbDir: join(home, "kb"),

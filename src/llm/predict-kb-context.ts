@@ -3,7 +3,7 @@
  * identifiers) and merges the resulting hits. Pure except for `gatherKbHits`,
  * which calls the injected search function.
  */
-import type { KbHit } from "../types.js";
+import type { KbHit, KbSource } from "../types.js";
 
 /** Patterns for names worth searching the KB for: functions, classes, handlers and HTTP routes. */
 const IDENTIFIER_PATTERNS: RegExp[] = [
@@ -13,6 +13,9 @@ const IDENTIFIER_PATTERNS: RegExp[] = [
   /\b(?:def|func|fn)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w{2,})/g,
   /\.(?:get|post|put|patch|delete)\(\s*["'`](\/[^"'`\s]*)["'`]/g,
   /["'`](\/api\/[^"'`\s]*)["'`]/g,
+  // Decorator routes (NestJS, Spring-style annotations) and route tables (`path: "/x"`).
+  /@(?:Get|Post|Put|Patch|Delete|RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\(\s*["'`](\/?[^"'`\s]+)["'`]/g,
+  /\b(?:path|route|url)\s*[:=]\s*["'`](\/[^"'`\s]+)["'`]/g,
 ];
 
 const MAX_IDENTIFIERS = 30;
@@ -85,4 +88,36 @@ export async function gatherKbHits(queries: string[], topK: number, search: KbSe
     }
   }
   return mergeKbHits(all, topK * 2);
+}
+
+/** Names of `issues`-type KB sources: their hits are past incidents (closed bug reports). */
+export const issueSourceNames = (sources: KbSource[]): Set<string> =>
+  new Set(sources.filter((s) => s.type === "issues").map((s) => s.name));
+
+/** Search depth for the incident pass: search cannot filter by source, so it over-fetches and filters. */
+const INCIDENT_OVERFETCH = 4;
+
+/**
+ * Past incidents: the general hits that come from issue sources, plus one dedicated search
+ * per query whose results are filtered to issue sources. Empty when no issue source exists.
+ */
+export async function gatherPastIncidents(
+  queries: string[],
+  generalHits: KbHit[],
+  issueSources: Set<string>,
+  topK: number,
+  search: KbSearchFn,
+  warn: (m: string) => void,
+): Promise<KbHit[]> {
+  if (!issueSources.size) return [];
+  const all = generalHits.filter((h) => issueSources.has(h.source));
+  for (const q of queries) {
+    try {
+      all.push(...(await search(q, topK * INCIDENT_OVERFETCH)).filter((h) => issueSources.has(h.source)));
+    } catch (e) {
+      warn(`[aoa] past-incident search unavailable, continuing without it: ${(e as Error).message}`);
+      break;
+    }
+  }
+  return mergeKbHits(all, topK);
 }

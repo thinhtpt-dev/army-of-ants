@@ -61,7 +61,7 @@ beforeEach(() => {
   const home = mkdtempSync(join(tmpdir(), "aoa-verify-"));
   cfg = {
     services: [{ name: "orders", deployedUrl: "https://orders.staging.example.com", integratesWith: [] }],
-    kb: { sources: [] }, predict: { maxBugs: 8, topK: 12 }, claude: { bin: "claude", timeoutMs: 1000 },
+    kb: { sources: [] }, predict: { maxBugs: 8, topK: 12, maxObvious: 2 }, claude: { bin: "claude", timeoutMs: 1000 },
     home, kbDir: join(home, "kb"), dbPath: join(home, "kb.db"), configDir: home,
   };
   vi.mocked(runVerifyPreflight).mockResolvedValue([]);
