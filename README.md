@@ -89,6 +89,19 @@ GitHub is updated in the order comment, then labels (verdict added, `predicted` 
 
 Repro steps run against the real environment and may create data there, so point `deployedUrl` at staging or local, never at production.
 
+## Claude Code skills
+
+`skills/` holds four Claude Code skills that drive `aoa` end to end. Install them with `scripts/install-skills.sh` (symlinks into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills`; `--uninstall` removes them).
+
+| Skill | What it does |
+|---|---|
+| `aoa-setup` | Scans a repo into `army-of-ants.yml`, checks prerequisites in one batch, records `.aoa/skill-env.yml` (the `aoa` command, the env `start` command, `reportsDir`) and runs `kb sync` |
+| `aoa-predict` | Runs `aoa predict` on a PR, then triages each filed issue's repro steps; unsafe or out-of-scope steps move the issue from `predicted` to `needs-human` so verify skips it |
+| `aoa-verify` | Brings the environment up (starts `start` in its own process group when the URLs are down), runs `aoa verify`, stops what it started and writes a report |
+| `aoa-atoz` | The whole loop for one PR across two calls: `/aoa-atoz owner/repo#42` predicts and records `.aoa/state/<owner>-<repo>-<n>.json`; the same call after the merge verifies and writes the report. Fixing confirmed bugs is left to you |
+
+`.aoa/` lives at the target repo root and ignores itself (`.aoa/.gitignore` is `*`), so nothing is committed.
+
 ## Security model
 
 PR titles, bodies and diffs, and mirrored issue bodies are untrusted text that reaches the model, and the predicted repro steps verify executes are derived from it. The operator's machine holds credentials (`gh` token, cloud credentials). aoa therefore runs every `claude -p` call like this:
