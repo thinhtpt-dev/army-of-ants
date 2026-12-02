@@ -67,7 +67,11 @@ gets any HTTP status.
   them, possibly old code. Stop and ask the user to confirm it runs `<mergeCommit>`, or to
   stop it so you can start the merged code. Never start `start` next to it: dev servers
   move to a free port and the old one keeps answering.
-- **All URLs down, `start` set**: start the merged code:
+- **All URLs down, `start` set**: if `start` publishes its ports through a container
+  runtime (`docker run -p`, `docker compose up`, foreground or detached), do not run it:
+  the runtime's forwarder owns those ports, so step 5's check can never prove them, and
+  such environments need `deployedSha` (report that the deployment is down until one is
+  set). Otherwise start the merged code:
   1. Tracked files must be clean: `git status --porcelain --untracked-files=no` prints
      nothing, otherwise stop and ask.
   2. Record the current branch (`git rev-parse --abbrev-ref HEAD`, or the sha when it
@@ -95,14 +99,12 @@ gets any HTTP status.
   5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
      `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`,
      then run `aoa-env.sh check <port>...` with every local `deployedUrl` port. It passes
-     only when the started process is alive, its log shows no port conflict, and each
-     port's listener is that process or one of its descendants (Turborepo tasks count;
-     they keep their parent). That is the proof the merged code answers. If a URL never
+     only when the started process is alive, its log shows no port conflict, and every
+     listener on each port is that process or one of its descendants (Turborepo tasks
+     count; they keep their parent). lsof only sees your own user's processes, so a
+     listener owned by root or another user goes unseen. That is the proof the merged code answers. If a URL never
      answers or the check fails, show the tail of `.aoa/run/env.log`, do section 4
-     (stop), and report the environment as the blocker. A `start` whose ports are
-     published by a container runtime (`docker run -p`, `docker compose up`, foreground or
-     detached) cannot pass this check, because the runtime's forwarder owns the port: such
-     environments need `deployedSha` instead, so do not use `start` for them.
+     (stop), and report the environment as the blocker.
 - **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
