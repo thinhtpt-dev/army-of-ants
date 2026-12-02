@@ -42,8 +42,9 @@ credentials.
 
 ## Decide the step
 
-Get the PR's state once:
-`gh pr view <PR> --json state,mergedAt,headRefOid,baseRefName,mergeCommit`.
+Get the PR's state once. gh reads `owner/repo#n` as a branch name, so split it:
+`gh pr view <n> -R <owner/repo> --json state,mergedAt,headRefOid,baseRefName,mergeCommit`
+(a full PR URL works as is).
 
 | State file | PR | Step |
 |---|---|---|
@@ -59,15 +60,20 @@ Get the PR's state once:
 
 1. Without `army-of-ants.yml` or `.aoa/skill-env.yml` at the repo root, do `aoa-setup`
    first and continue only if it finished with no gap.
-2. Sync the KB when it was never synced or is older than the default branch's last
-   commit (compare the mtime of `<home>/kb.db`, `home` from `army-of-ants.yml`, with
-   `git log -1 --format=%cI origin/<default branch>`): run
-   `<aoa> -c army-of-ants.yml kb sync`, which is incremental. `<aoa>` is the `aoa`
-   command from `.aoa/skill-env.yml`.
+2. Skip if aoa-setup ran in this call. Otherwise sync the KB when `<home>/kb.db`
+   (`home` from `army-of-ants.yml`) is missing or older than the default branch's last
+   commit on GitHub. Compare epoch seconds: `stat -f %m <home>/kb.db` (Linux:
+   `stat -c %Y`) against
+   `gh api repos/<owner>/<repo>/commits/$(gh repo view <owner/repo> --json defaultBranchRef --jq .defaultBranchRef.name) --jq .commit.committer.date`
+   converted with `TZ=UTC date -j -f %Y-%m-%dT%H:%M:%SZ <date> +%s` (Linux: `date -d <date> +%s`).
+   Sync with `<aoa> -c army-of-ants.yml kb sync`, which is incremental. `<aoa>` is the
+   `aoa` command from `.aoa/skill-env.yml`.
 3. Do `aoa-predict` on the PR, including its triage.
-4. Write the state with `stage: predicted`, the PR's current `headRefOid`, and each issue
-   with its triage result.
-5. Tell the user what was filed and that the next step is the same command after merge.
+4. Write the state with `stage: predicted`, the PR's current `headRefOid`, `predictedAt`
+   as the ISO 8601 time predict exited (`date +%Y-%m-%dT%H:%M:%S%z`), and each issue with
+   its triage result.
+5. Show aoa-predict's issue table, the PR summary comment link and the state file path,
+   and say the next step is the same command after the merge.
 
 ## Run 2: verify
 

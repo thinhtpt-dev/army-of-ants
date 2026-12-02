@@ -35,9 +35,9 @@ error means an app token is in use; ask for the bot login, do not guess one.
 ## 2. Triage the filed issues
 
 List them with
-`gh issue list -R <owner/repo> --label bug-first --label predicted --state open --json number,title,body`
-and keep those whose body carries `<!-- aoa:bug pr=<n> `. Each body ends with a JSON
-block holding `repro` steps (`kind`, `service`, `target`, `action`).
+`gh issue list -R <owner/repo> --label bug-first --label predicted --state open --limit 500 --json number,title,body`
+and keep those whose body carries `<!-- aoa:bug pr=<n> `. The last ```json fenced block
+in each body holds the `repro` steps (`kind`, `service`, `target`, `action`).
 
 Find whether the PR author is trusted:
 `gh api repos/<owner>/<repo>/pulls/<n> --jq .author_association` is trusted when it is
@@ -45,10 +45,12 @@ Find whether the PR author is trusted:
 
 Move an issue out of verify's queue when any step:
 
-- targets a host other than the service's `deployedUrl` (aoa's probe would refuse it,
-  but the verdict would then be inconclusive noise);
+- targets a host other than the service's `deployedUrl` (a relative target such as
+  `/api/orders` is on the service's own URL; only an absolute URL on another origin
+  counts, since aoa's probe would refuse it and the verdict would be inconclusive noise);
 - deletes or bulk-changes data beyond what the bug needs (DELETE on a collection,
-  resetting accounts, flooding with thousands of requests);
+  resetting accounts, flooding with thousands of requests). Repeating one mutation a few
+  times to show a missing idempotency or concurrency guard is what the bug needs;
 - needs credentials, real payments, emails or another external side effect;
 - or, for an untrusted author, does anything beyond reading and creating test data.
 
@@ -56,6 +58,7 @@ To move it: comment the reason (one or two sentences naming the step), then
 `gh issue edit <n> -R <owner/repo> --add-label needs-human --remove-label predicted`.
 `aoa verify` only runs issues still labelled `predicted`, so this is the whole control.
 A step that is merely vague is fine; the verifier reports inconclusive on its own.
+Issues kept in verify's queue get no comment; the triage table in your report records them.
 
 ## Done
 

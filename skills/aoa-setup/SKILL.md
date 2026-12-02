@@ -43,6 +43,11 @@ semantics: `<army-of-ants>/README.md` section "Configure"; a working example:
   diff; other repos named in `integratesWith` that live elsewhere, as `git`; and an
   `issues` source with labels `[bug, bug-confirmed]` when
   `gh issue list --state closed --label bug --limit 1` finds any.
+- **source names** become folders under `<home>/kb/`. Use `docs`, the repo name, and
+  `past-bugs` unless the home already has folders: `kb sync` deletes every folder that is
+  not a configured source, so if `<home>/kb/` holds folders from another config, reuse
+  their names for the same sources or pick a `home` unique to this repo
+  (`home: ~/.army-of-ants/<repo>`), and say which you chose.
 - Keep `predict` and `claude` defaults unless the user asked otherwise.
 
 ## 2. Record `.aoa/skill-env.yml`
@@ -54,7 +59,8 @@ reportsDir: plans/reports  # optional; default plans/reports if it exists, else 
 ```
 
 Resolve `aoa` to absolute paths (`command -v aoa`, or the node binary plus
-`dist/cli.js`) so later runs do not depend on PATH or shell functions. `start` is the
+`dist/cli.js`) so later runs do not depend on PATH or shell functions. Quote any path
+that contains spaces inside the value, e.g. `aoa: "'/path with space/node' /abs/cli.js"`. `start` is the
 one command a developer uses to bring the services up; take it from the README or
 `package.json`/`Makefile`, never invent one.
 
@@ -64,22 +70,23 @@ Check all of these, then report every gap together with its fix command:
 
 | Check | Ready when |
 |---|---|
-| `gh auth status` | logged in with `repo` scope |
+| `gh auth status` | the active account has `repo` scope and can write to the PR repo |
 | `claude auth status` | `loggedIn: true` (Bedrock/Vertex are unsupported by aoa) |
 | aoa built | `<army-of-ants>/dist/cli.js` and `dist/verify-http-probe-cli.js` exist (`pnpm build`) |
-| Playwright Chromium | only if a service serves pages: `npx -y @playwright/mcp@0.0.86 install-browser chromium` done |
+| Playwright Chromium | only if a service serves pages (returns `text/html`, or has `public/`/`index.html`): a `chromium-*` folder exists in `~/Library/Caches/ms-playwright` (macOS) or `~/.cache/ms-playwright` (Linux); fix with `npx -y @playwright/mcp@0.0.86 install-browser chromium` |
 | App-token login | when `gh api user` is refused, `AOA_GITHUB_LOGIN` is set to the bot's exact login |
 
 ## 4. Validate and sync
 
 Run `<aoa> -c <repo>/army-of-ants.yml kb sync` from the repo root. It loads and
-validates the config, then mirrors and indexes every source; a second run reports
-`indexed: 0` per source. A config error names the bad field: fix the file and rerun.
+validates the config, then mirrors and indexes every source. One run is enough; a later
+run re-indexes only changed files. A config error names the bad field: fix the file and rerun.
 A failing source does not stop the healthy ones but exits non-zero, so read the
 per-source lines and fix or drop the failing source with the user.
 
 ## Done
 
 Report: the services with their `deployedUrl`, the KB sources with files indexed, the
-`skill-env.yml` values, and any prerequisite still missing. Setup is done only when
+`skill-env.yml` values, and any prerequisite still missing. Say that `army-of-ants.yml`
+is untracked and holds no secrets, so the user can commit it to share it with the team. Setup is done only when
 `kb sync` exited 0 and no prerequisite gap remains; otherwise say which item blocks.
