@@ -2,7 +2,7 @@
 # Starts, checks and stops the local environment aoa-verify runs against, touching only
 # processes it started. Run from the target repo root; state lives in .aoa/run/.
 #   aoa-env.sh start           run .aoa/run/start.sh in its own process group (log: .aoa/run/env.log)
-#   aoa-env.sh check PORT...   exit 1 unless the start is alive and each port's listener descends from it
+#   aoa-env.sh check PORT...   exit 1 unless the start is alive and every listener on each port descends from it
 #   aoa-env.sh stop            TERM the group and every recorded descendant; clears run files when all are gone
 #   aoa-env.sh kill            KILL what `stop` left (run as a separate, later command)
 # Each process is recorded as "pid<TAB>start time" and signalled only while that pid still has
@@ -77,10 +77,13 @@ case "${1:-}" in
     if grep -qiE 'EADDRINUSE|address already in use|port is already allocated|is in use|already in use' $run/env.log 2>/dev/null; then
       echo "env.log reports a port conflict: something else holds a port" >&2; exit 1
     fi
+    # Every listener counts: a port can have one on [::1] and another on 127.0.0.1.
     for port in "$@"; do
-      owner=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
-      [[ -n $owner ]] || { echo "port $port: no visible listener" >&2; exit 1; }
-      descends "$owner" || { echo "port $port: listener pid $owner was not started by this run" >&2; exit 1; }
+      owners=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | sort -u || true)
+      [[ -n $owners ]] || { echo "port $port: no visible listener" >&2; exit 1; }
+      for owner in $owners; do
+        descends "$owner" || { echo "port $port: listener pid $owner was not started by this run" >&2; exit 1; }
+      done
     done
     echo ok
     ;;

@@ -5,7 +5,7 @@ when_to_use: "Invoke after a PR with aoa-predicted issues is merged and deployed
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 compatibility: "macOS and Linux: bash, ps, pgrep, lsof, curl, git, gh"
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # aoa-verify
@@ -99,9 +99,10 @@ gets any HTTP status.
      port's listener is that process or one of its descendants (Turborepo tasks count;
      they keep their parent). That is the proof the merged code answers. If a URL never
      answers or the check fails, show the tail of `.aoa/run/env.log`, do section 4
-     (stop), and report the environment as the blocker. A `start` that daemonizes (a
-     detached `docker compose up -d`) cannot pass this check: such environments need
-     `deployedSha` instead.
+     (stop), and report the environment as the blocker. A `start` whose ports are
+     published by a container runtime (`docker run -p`, `docker compose up`, foreground or
+     detached) cannot pass this check, because the runtime's forwarder owns the port: such
+     environments need `deployedSha` instead, so do not use `start` for them.
 - **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
@@ -120,7 +121,7 @@ Do this even when verify failed. Run `aoa-env.sh stop`: it sends TERM to the sta
 group and to every recorded descendant that is still the same process (pid and start
 time, so a reused pid is never touched), and clears the run files when everything is
 gone. If it prints `still alive`, run `aoa-env.sh kill` in a separate, later command. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
-nothing); a listener left over (a child that left the group, a container) is reported with
+nothing); a listener left over (a child that left the process tree) is reported with
 its pid and command for the user to stop, not killed. Then check out the branch recorded
 in step 2.
 

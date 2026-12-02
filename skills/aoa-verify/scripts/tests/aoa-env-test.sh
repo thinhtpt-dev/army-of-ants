@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Exercises aoa-env.sh in temp repos (macOS or Linux; needs python3, curl, lsof and free
-# ports 4597-4599). Covers ownership of listeners, children that leave the group and ignore
+# Exercises aoa-env.sh in temp repos (macOS or Linux; needs python3, curl, lsof, IPv6 loopback
+# and free ports 4596-4599). Covers ownership of listeners, children that leave the group and ignore
 # TERM, starts that die at once, reused pids, and bystanders that must survive.
 set -euo pipefail
 env_sh="$(cd "$(dirname "$0")/.." && pwd)/aoa-env.sh"
@@ -32,6 +32,17 @@ bash "$env_sh" stop >/dev/null || bash "$env_sh" kill >/dev/null
 [[ -f .aoa/run/env.pid ]] && fail "run files not cleared after a clean TERM"
 kill -0 $foreign 2>/dev/null || fail "foreign server was killed"
 kill $foreign
+
+# 2b. Our server holds [::1] but a foreign one holds 127.0.0.1 on the same port: refuse it.
+cd "$(repo "exec python3 -m http.server --bind ::1 4596")"
+bash "$env_sh" start
+curl -s -o /dev/null --max-time 5 --retry 20 --retry-delay 1 --retry-connrefused --retry-max-time 20 -g "http://[::1]:4596" || fail "ipv6 server never answered"
+python3 -m http.server --bind 127.0.0.1 4596 >/dev/null 2>&1 & foreign4=$!
+wait_up 4596 || fail "foreign ipv4 server never answered"
+bash "$env_sh" check 4596 2>/dev/null && fail "check accepted a foreign listener on the other address family"
+bash "$env_sh" stop >/dev/null || bash "$env_sh" kill >/dev/null
+kill -0 $foreign4 2>/dev/null || fail "foreign ipv4 server was killed"
+kill $foreign4
 
 # 3. A start that dies at once is reported, never recorded with an empty start time.
 cd "$(repo "exit 0")"
