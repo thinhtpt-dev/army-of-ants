@@ -4,7 +4,7 @@ description: "Run aoa predict on a GitHub PR to file the bugs the change will li
 when_to_use: "Invoke when a PR is opened or updated and the user wants predicted bugs for it, e.g. 'predict bugs for PR 42'."
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # aoa-predict
@@ -46,9 +46,9 @@ do not guess one.
 Other skills (`aoa-verify`) run this section on its own, so it reads GitHub, not
 predict's output. List
 `gh issue list -R <issues repo> --label bug-first --label predicted --state all --limit 1000 --json number,title,body`
-and keep those whose body carries `<!-- aoa:bug repo=<owner/repo> pr=<n> ` (repo matched
-case-insensitively), or the older `<!-- aoa:bug pr=<n> ` only when `<issues repo>` is the
-PR's own repo. Closed issues count: `aoa verify`
+and keep the PR's issues by their marker: `<!-- aoa:bug repo=<owner/repo> pr=<n> ` (repo
+matched case-insensitively; written in a central issues repo), or `<!-- aoa:bug pr=<n> `
+(no repo) only when `<issues repo>` is the PR's own repo. Closed issues count: `aoa verify`
 runs every issue still labelled `predicted`, open or closed. If the list returns exactly
 1000, page with `gh api --paginate` instead. The last ```json fenced block in each body
 holds the `repro` steps (`kind`, `service`, `target`, `action`).
