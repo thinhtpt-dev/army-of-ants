@@ -5,7 +5,6 @@
  * comment written (or quoted) by anyone else, including other bots.
  */
 import { runGh } from "./gh-cli.js";
-import { repoSlug, type PrRef } from "./pr-ref.js";
 
 let cachedLogin: Promise<string> | undefined;
 
@@ -60,15 +59,15 @@ export function findOwnMarkerCommentId(out: string, marker: string, login: strin
   return found;
 }
 
-/** Edits aoa's own marker comment on issue/PR `number`, or creates one. Returns which happened. */
-export async function upsertOwnMarkerComment(ref: PrRef, number: number, marker: string, body: string): Promise<"created" | "updated"> {
-  const base = `repos/${repoSlug(ref)}/issues/${number}/comments`;
+/** Edits aoa's own marker comment on issue/PR `number` of `repo` (`owner/name`), or creates one. Returns which happened. */
+export async function upsertOwnMarkerComment(repo: string, number: number, marker: string, body: string): Promise<"created" | "updated"> {
+  const base = `repos/${repo}/issues/${number}/comments`;
   const login = await currentCommentLogin();
   const out = await runGh(["api", base, "--paginate", "--jq", COMMENT_LIST_JQ]);
   const existingId = findOwnMarkerCommentId(out, marker, login);
   const input = JSON.stringify({ body });
   if (existingId !== undefined) {
-    await runGh(["api", "-X", "PATCH", `repos/${repoSlug(ref)}/issues/comments/${existingId}`, "--input", "-"], { input });
+    await runGh(["api", "-X", "PATCH", `repos/${repo}/issues/comments/${existingId}`, "--input", "-"], { input });
     return "updated";
   }
   await runGh(["api", "-X", "POST", base, "--input", "-"], { input });

@@ -12,7 +12,7 @@ import { closeIssue, verdictSinceLastReopen, listIssueEvents, listBugIssuesForPr
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
-import { formatPrRef, parsePrRef, type PrRef } from "./github/pr-ref.js";
+import { formatPrRef, issuesRepoFor, parsePrRef, repoSlug, type PrRef } from "./github/pr-ref.js";
 import { getPrMeta, isMerged } from "./github/pull-requests.js";
 import { prepareProbeCommand } from "./llm/verify-sandbox.js";
 import { registerCleanup } from "./process-cleanup-registry.js";
@@ -52,10 +52,10 @@ export function selectIssuesToClose(issues: BugIssue[]): BugIssue[] {
  * reported as a failure without blocking the other issues.
  */
 export async function withoutHumanReopens(
-  ref: PrRef,
+  issuesRepo: string,
   issues: BugIssue[],
   failures: string[],
-  events: (n: number) => ReturnType<typeof listIssueEvents> = (n) => listIssueEvents(ref, n),
+  events: (n: number) => ReturnType<typeof listIssueEvents> = (n) => listIssueEvents(issuesRepo, n),
 ): Promise<BugIssue[]> {
   const kept: BugIssue[] = [];
   for (const i of issues) {
@@ -81,10 +81,11 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
     throw new Error(`${slug} is not merged (state ${meta.state}); verify runs after merge + deploy. Use --allow-unmerged to override.`);
   }
 
-  const all = await listBugIssuesForPr(ref);
+  const issuesRepo = issuesRepoFor(cfg, ref);
+  const all = await listBugIssuesForPr(issuesRepo, ref);
   const todo = selectIssuesToVerify(all);
   const outcome: VerifyOutcome = { verified: [], failures: [] };
-  const toClose = await withoutHumanReopens(ref, selectIssuesToClose(all), outcome.failures);
+  const toClose = await withoutHumanReopens(issuesRepo, selectIssuesToClose(all), outcome.failures);
   if (!todo.length && !toClose.length && !outcome.failures.length) {
     log(`[aoa] verify ${slug}: no issues awaiting verification`);
     return;
@@ -102,14 +103,14 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
       }
       if (!o.dryRun) {
         await currentCommentLogin(); // fail before any write if aoa cannot tell which comments are its own
-        await ensureLabels(ref); // labels may have been deleted since predict ran
+        await ensureLabels(issuesRepo); // labels may have been deleted since predict ran
       }
     } else if (!o.dryRun) {
       await currentCommentLogin();
     }
-    await closeLeftovers(ref, toClose, o.dryRun, outcome);
+    await closeLeftovers(issuesRepo, toClose, o.dryRun, outcome);
     if (probe) {
-      const result = await verifyWithTempMcpDir(cfg, ref, slug, probe.path, todo, o.dryRun);
+      const result = await verifyWithTempMcpDir(cfg, ref, issuesRepo, slug, probe.path, todo, o.dryRun);
       outcome.verified.push(...result.verified);
       outcome.failures.push(...result.failures);
     }
@@ -123,7 +124,7 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
     const verdicts = new Map(outcome.verified.filter((r) => r.applied).map((r) => [r.issue, r.verification.verdict]));
     const entries = summaryEntriesFromIssues(all).map((e) => ({ ...e, status: verdicts.get(e.issue) ?? e.status }));
     try {
-      await upsertPrSummaryComment(ref, renderPrSummary(entries));
+      await upsertPrSummaryComment(ref, renderPrSummary(entries, { pr: repoSlug(ref), issues: issuesRepo }));
     } catch (e) {
       outcome.failures.push(`PR summary comment: ${(e as Error).message.split("\n")[0]}`);
     }
@@ -135,14 +136,14 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
 }
 
 /** Closes not-reproduced issues left open by a failed close; no model run is needed. */
-async function closeLeftovers(ref: PrRef, issues: BugIssue[], dryRun: boolean, outcome: VerifyOutcome): Promise<void> {
+async function closeLeftovers(issuesRepo: string, issues: BugIssue[], dryRun: boolean, outcome: VerifyOutcome): Promise<void> {
   for (const i of issues) {
     if (dryRun) {
       log(`[aoa] #${i.number}: not reproduced but still open; would close it`);
       continue;
     }
     try {
-      await closeIssue(ref, i.number);
+      await closeIssue(issuesRepo, i.number);
       log(`[aoa] #${i.number}: closed (not reproduced in an earlier run)`);
     } catch (e) {
       outcome.failures.push(`#${i.number}: closing the not-reproduced issue failed: ${(e as Error).message.split("\n")[0]}`);
@@ -151,13 +152,13 @@ async function closeLeftovers(ref: PrRef, issues: BugIssue[], dryRun: boolean, o
 }
 
 async function verifyWithTempMcpDir(
-  cfg: ResolvedConfig, ref: PrRef, slug: string, probePath: string, todo: Array<BugIssue & { bug: PredictedBug }>, dryRun: boolean,
+  cfg: ResolvedConfig, ref: PrRef, issuesRepo: string, slug: string, probePath: string, todo: Array<BugIssue & { bug: PredictedBug }>, dryRun: boolean,
 ): Promise<VerifyOutcome> {
   const mcpDir = mkdtempSync(join(tmpdir(), "aoa-mcp-"));
   const removeMcpDir = (): void => rmSync(mcpDir, { recursive: true, force: true });
   const unregister = registerCleanup(removeMcpDir);
   try {
-    return await verifyIssuesSequentially(todo, realVerifyActions(cfg, ref, slug, probePath, mcpDir, log), { dryRun });
+    return await verifyIssuesSequentially(todo, realVerifyActions(cfg, ref, issuesRepo, slug, probePath, mcpDir, log), { dryRun });
   } finally {
     removeMcpDir();
     unregister();

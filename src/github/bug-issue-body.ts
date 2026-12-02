@@ -6,24 +6,32 @@
  */
 import { createHash } from "node:crypto";
 import { PredictedBugSchema, type PredictedBug } from "../types.js";
+import { crossRepoRef, repoSlug, sameRepo, type PrRef } from "./pr-ref.js";
 
 /** Lowercase, punctuation-free, single-spaced — so cosmetic title edits by the LLM keep the same fingerprint. */
 export function normalizeTitle(title: string): string {
   return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
 }
 
-/** Stable identity of a bug within a PR: sha1(pr|service|type|normalized title)[0..12]. */
+/**
+ * Stable identity of a bug within a PR: sha1(pr|service|type|normalized title)[0..12].
+ * The PR's repo is not part of it, so issues filed before the marker named the repo keep their fingerprint.
+ */
 export function bugFingerprint(pr: number, bug: Pick<PredictedBug, "service" | "type" | "title">): string {
   const key = `${pr}|${bug.service.toLowerCase()}|${bug.type}|${normalizeTitle(bug.title)}`;
   return createHash("sha1").update(key).digest("hex").slice(0, 12);
 }
 
-export const bugMarker = (pr: number, fp: string): string => `<!-- aoa:bug pr=${pr} fp=${fp} -->`;
+/** Hidden marker naming the PR (repo + number) and fingerprint; the repo lets one central issues repo serve many PR repos. */
+export const bugMarker = (prRepo: string, pr: number, fp: string): string => `<!-- aoa:bug repo=${prRepo} pr=${pr} fp=${fp} -->`;
 
-const MARKER_RE = /<!-- aoa:bug pr=(\d+) fp=([0-9a-f]{12}) -->/;
+/** Accepts the current marker and the older one without `repo=`. */
+const MARKER_RE = /<!-- aoa:bug (?:repo=([\w.-]+\/[\w.-]+) )?pr=(\d+) fp=([0-9a-f]{12}) -->/;
 const JSON_BLOCK_RE = /```json\n([\s\S]*?)\n```/g;
 
 export interface ParsedBugIssue {
+  /** The PR's `owner/name`; undefined for issues filed before the marker named it. */
+  repo?: string;
   pr: number;
   fp: string;
   /** null when the marker is present but the json block is missing or invalid (e.g. hand-edited). */
@@ -34,16 +42,18 @@ export function issueTitle(bug: PredictedBug): string {
   return `[${bug.type}] ${bug.title}`;
 }
 
-export function renderBugIssueBody(pr: number, bug: PredictedBug): string {
-  const fp = bugFingerprint(pr, bug);
+/** Body of the issue filed in `issuesRepo` for a bug predicted on PR `ref`. */
+export function renderBugIssueBody(ref: PrRef, bug: PredictedBug, issuesRepo: string = repoSlug(ref)): string {
+  const prRepo = repoSlug(ref);
+  const fp = bugFingerprint(ref.number, bug);
   const steps = bug.repro
     .map((s, i) => `${i + 1}. **${s.kind}** \`${s.service}\` \`${s.target}\` — ${s.action}\n   - Bug looks like: ${s.expectBug}`)
     .join("\n");
   // Backticks are escaped inside the JSON so LLM text containing ``` can never close the fence early.
   const json = JSON.stringify(bug, null, 2).replace(/`/g, "\\u0060");
   return [
-    bugMarker(pr, fp),
-    `> 🐜 Predicted by **army-of-ants** for PR #${pr}. Verification runs after the PR is merged and deployed.`,
+    bugMarker(prRepo, ref.number, fp),
+    `> 🐜 Predicted by **army-of-ants** for PR ${crossRepoRef(issuesRepo, prRepo, ref.number)}. Verification runs after the PR is merged and deployed.`,
     "",
     `**Service:** \`${bug.service}\` · **Type:** ${bug.type} · **Severity:** ${bug.severity}${bug.hiddenness ? ` · **Hiddenness:** ${bug.hiddenness}` : ""}`,
     "",
@@ -85,7 +95,18 @@ export function parseBugIssueBody(body: string): ParsedBugIssue | null {
       bug = null;
     }
   }
-  return { pr: Number(m[1]), fp: m[2]!, bug };
+  return { ...(m[1] ? { repo: m[1] } : {}), pr: Number(m[2]), fp: m[3]!, bug };
+}
+
+/**
+ * Whether a parsed marker belongs to PR `ref` when listed from `issuesRepo`: same PR number and
+ * either the marker's repo is the PR's repo, or (older markers without a repo) the issues live
+ * in the PR's own repo, which was the only place aoa filed them then.
+ */
+export function issueBelongsToPr(meta: Pick<ParsedBugIssue, "repo" | "pr">, ref: PrRef, issuesRepo: string): boolean {
+  if (meta.pr !== ref.number) return false;
+  const prRepo = repoSlug(ref);
+  return meta.repo !== undefined ? sameRepo(meta.repo, prRepo) : sameRepo(issuesRepo, prRepo);
 }
 
 export interface ExistingBugIssue {

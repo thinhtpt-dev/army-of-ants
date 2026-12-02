@@ -12,12 +12,12 @@ const line = (o: Record<string, unknown>) => JSON.stringify(o);
 
 describe("issue listing via gh api --paginate", () => {
   it("targets the REST issues endpoint with the root label, all states, 100 per page", () => {
-    expect(issueListPath(ref)).toBe("repos/acme/shop/issues?labels=bug-first&state=all&per_page=100");
+    expect(issueListPath("acme/shop")).toBe("repos/acme/shop/issues?labels=bug-first&state=all&per_page=100");
   });
 
   it("skips pull requests and other PRs' issues, normalises state", () => {
-    const mine = renderBugIssueBody(12, sampleBug());
-    const other = renderBugIssueBody(99, sampleBug());
+    const mine = renderBugIssueBody(ref, sampleBug());
+    const other = renderBugIssueBody({ ...ref, number: 99 }, sampleBug());
     const out = [
       line({ number: 5, title: "b", body: mine, state: "closed", url: "u5", labels: ["bug-first", "bug-not-reproduced"], isPr: false }),
       line({ number: 3, title: "a", body: mine, state: "open", url: "u3", labels: ["bug-first", "predicted"], stateReason: "reopened", isPr: false }),
@@ -26,7 +26,7 @@ describe("issue listing via gh api --paginate", () => {
       line({ number: 7, title: "y", body: null, state: "open", url: "u7", labels: [], isPr: false }),
       "",
     ].join("\n");
-    const issues = parseBugIssueLines(out, 12);
+    const issues = parseBugIssueLines(out, ref, "acme/shop");
     expect(issues.map((i) => [i.number, i.state])).toEqual([[3, "OPEN"], [5, "CLOSED"]]);
     expect(issues[0]!.labels).toEqual(["bug-first", "predicted"]);
     expect(issues.map((i) => i.stateReason)).toEqual(["reopened", null]);

@@ -53,7 +53,7 @@ describe("human reopens", () => {
       n === 2 ? [{ event: "labeled", label: NR }, { event: "reopened" }] : [{ event: "reopened" }, { event: "unlabeled", label: "predicted" }];
     const seen: number[] = [];
     const failures: string[] = [];
-    const kept = await withoutHumanReopens({ owner: "acme", repo: "shop", number: 12 }, [
+    const kept = await withoutHumanReopens("acme/shop", [
       issue(1, [NR]),
       { ...issue(2, [NR]), stateReason: "reopened" },
       { ...issue(3, [NR]), stateReason: "reopened" },
@@ -65,7 +65,7 @@ describe("human reopens", () => {
 
   it("a failed events lookup leaves only that issue open and records a failure", async () => {
     const failures: string[] = [];
-    const kept = await withoutHumanReopens({ owner: "acme", repo: "shop", number: 12 }, [
+    const kept = await withoutHumanReopens("acme/shop", [
       { ...issue(2, [NR]), stateReason: "reopened" },
       issue(4, [NR]),
     ], failures, async () => {

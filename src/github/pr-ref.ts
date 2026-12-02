@@ -1,4 +1,5 @@
 /** Parses user-supplied PR references into owner/repo/number. */
+import type { Config } from "../types.js";
 
 export interface PrRef {
   owner: string;
@@ -23,3 +24,13 @@ export function parsePrRef(input: string): PrRef {
 export const repoSlug = (r: PrRef): string => `${r.owner}/${r.repo}`;
 
 export const formatPrRef = (r: PrRef): string => `${r.owner}/${r.repo}#${r.number}`;
+
+/** GitHub repo names are case-insensitive. */
+export const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** Repo that holds predicted-bug issues: `issues.repo` from config, else the PR's own repo. */
+export const issuesRepoFor = (cfg: Pick<Config, "issues">, ref: PrRef): string => cfg.issues?.repo ?? repoSlug(ref);
+
+/** How text in `fromRepo` refers to issue/PR `number` of `targetRepo`: `#N` in the same repo, `owner/name#N` across repos. */
+export const crossRepoRef = (fromRepo: string, targetRepo: string, number: number): string =>
+  sameRepo(fromRepo, targetRepo) ? `#${number}` : `${targetRepo}#${number}`;

@@ -86,6 +86,9 @@ export const VerifierOutputSchema = VerificationSchema.omit({ artifacts: true })
 export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 
 /** ---- Config (army-of-ants.yml) ---- */
+/** A GitHub `owner/name` slug. */
+export const REPO_SLUG_RE = /^[\w.-]+\/[\w.-]+$/;
+
 export const KbSourceSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("local"),
@@ -149,6 +152,10 @@ export const ConfigSchema = z.object({
   claude: z
     .object({ bin: z.string().default("claude"), model: z.string().optional(), timeoutMs: z.number().int().default(600_000) })
     .default({ bin: "claude", timeoutMs: 600_000 }),
+  /** Where predicted-bug issues live. Unset: each PR's own repo. */
+  issues: z
+    .object({ repo: z.string().regex(REPO_SLUG_RE, "issues.repo must be owner/name").optional() })
+    .optional(),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 

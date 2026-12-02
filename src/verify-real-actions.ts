@@ -30,7 +30,7 @@ export const artifactDirFor = (cfg: ResolvedConfig, ref: PrRef, issue: number): 
 const displayPath = (p: string): string => (p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
 
 export function realVerifyActions(
-  cfg: ResolvedConfig, ref: PrRef, slug: string, probePath: string, mcpDir: string, log: (line: string) => void,
+  cfg: ResolvedConfig, ref: PrRef, issuesRepo: string, slug: string, probePath: string, mcpDir: string, log: (line: string) => void,
 ): VerifyActions {
   const origins = deployedOrigins(cfg.services);
   return {
@@ -61,9 +61,9 @@ export function realVerifyActions(
     renderComment: (issue, v) => renderVerificationComment(v, displayPath(artifactDirFor(cfg, ref, issue.number))),
     // Only `predicted` issues get here, so an own verdict comment can only be a leftover of a run that failed before the labels changed.
     comment: async (issue, body) => {
-      await upsertOwnMarkerComment(ref, issue, VERIFICATION_MARKER, body);
+      await upsertOwnMarkerComment(issuesRepo, issue, VERIFICATION_MARKER, body);
     },
-    editLabels: (issue, add, remove) => editIssueLabels(ref, issue, add, remove),
-    close: (issue) => closeIssue(ref, issue),
+    editLabels: (issue, add, remove) => editIssueLabels(issuesRepo, issue, add, remove),
+    close: (issue) => closeIssue(issuesRepo, issue),
   };
 }
