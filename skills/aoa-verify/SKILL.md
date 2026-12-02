@@ -30,19 +30,31 @@ them). `<aoa>` below means the `aoa` command from `skill-env.yml`.
 Read the `deployedUrl`s from `army-of-ants.yml`. If they all answer
 (`curl -s -o /dev/null --max-time 5 <url>` gets any HTTP status), use them as they are.
 
-Otherwise, when `start` is set, check out the merged code first: the repo must be on the
-PR's base branch, pulled, with no local changes (`git status --porcelain` empty;
-otherwise stop and ask). Then start it in its own process group so the whole tree can be
-stopped, and keep a log:
+Otherwise, when `start` is set, run the merged code:
 
-```bash
-mkdir -p .aoa/run
-set -m; nohup <start> > .aoa/run/env.log 2>&1 & echo $! > .aoa/run/env.pid
-```
+1. Tracked files must be clean: `git status --porcelain --untracked-files=no` prints
+   nothing, otherwise stop and ask. Untracked files such as `army-of-ants.yml` and
+   `.aoa/` are fine.
+2. `git checkout <baseRefName> && git pull --ff-only origin <baseRefName>`, then check
+   that `git merge-base --is-ancestor <mergeCommit> HEAD` succeeds (both from
+   `gh pr view <n> -R <owner/repo> --json baseRefName,mergeCommit`).
+3. Check the binary `start` uses is on PATH (`command -v pnpm` for `pnpm dev`); `start`
+   runs with the user's PATH, unlike the absolute `aoa` command.
+4. Start it in its own process group so the whole tree can be stopped, with a log. The
+   explicit `bash -c` matters when the tool shell is zsh:
 
-Poll the `deployedUrl`s every 2 seconds, up to 90 seconds. If they never answer, show
-the tail of `.aoa/run/env.log`, stop the group, and report the environment as the
-blocker. With no `start` and unreachable URLs, report that the deployment is down.
+   ```bash
+   mkdir -p .aoa/run
+   bash -c 'set -m; nohup <start> > .aoa/run/env.log 2>&1 & echo $! > .aoa/run/env.pid'
+   ps -o pid,pgid -p "$(cat .aoa/run/env.pid)"   # pid and pgid must match
+   ```
+
+5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
+   `curl -s -o /dev/null --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`.
+   If one never answers, show the tail of `.aoa/run/env.log`, stop the group, and report
+   the environment as the blocker.
+
+With no `start` and unreachable URLs, report that the deployment is down.
 
 ## 2. Verify
 
@@ -56,20 +68,29 @@ state-changing repro steps.
 
 ## 3. Stop what you started
 
-If `.aoa/run/env.pid` exists from this run:
-`kill -TERM -- -$(cat .aoa/run/env.pid)`, wait up to 5 seconds, then `kill -KILL` the
-group if it is still alive, and delete the pid file. Confirm the ports are free
+If `.aoa/run/env.pid` exists from this run, send `kill -TERM -- -<pgid>` (the pid in the
+file). In a separate, later command check `pgrep -g <pgid>`; if it still finds
+processes, send `kill -KILL -- -<pgid>`. Then delete the pid file. Confirm the ports are free
 (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing). Do this even when verify failed.
 
 ## 4. Report
 
-Write `<reportsDir>/<YYMMDD-HHMM>-aoa-verify-<repo>-pr<n>.md` (`reportsDir` from
-`skill-env.yml`; default `plans/reports/` if it exists, else `.aoa/reports/`) with:
-the PR and its merge commit, the environment used, one row per issue (number, title,
-verdict, one-line evidence summary, artifact folder
-`<aoa home>/artifacts/<owner>-<repo>-<n>/<issue>/`), any issue that kept `predicted` with
-its reason, and the cleanup result. Use issue numbers and file names, never tokens or
-full request bodies with secrets.
+Write `<reportsDir>/<YYMMDD-HHMM>-aoa-verify-<repo>-pr<n>.md`, stamped with local time
+when the report is written. `reportsDir` comes from `skill-env.yml`, default
+`plans/reports/`; create it if missing. A `reportsDir` under `.aoa/` stays local, since
+`.aoa/` is git-ignored; say so in your answer. The report holds:
+
+- the PR and its merge commit, and the environment used;
+- one row per issue: number, title, verdict, one-line evidence summary, artifact folder
+  `<aoa home>/artifacts/<owner>-<repo>-<n>/<issue>/`;
+- any issue that kept `predicted`, with its reason;
+- **Other observations**: defects the verifier noticed outside the predicted bugs (from
+  `aoa verify` output and the verdict comments), listed for the user to triage, never
+  filed automatically;
+- the cleanup result;
+- an optional **Next** section that a caller such as `aoa-atoz` fills.
+
+Use issue numbers and file names, never tokens or full request bodies with secrets.
 
 ## Done
 

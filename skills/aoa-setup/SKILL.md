@@ -55,7 +55,7 @@ semantics: `<army-of-ants>/README.md` section "Configure"; a working example:
 ```yaml
 aoa: /abs/path/to/node /abs/path/to/army-of-ants/dist/cli.js   # or the absolute path of `aoa`
 start: pnpm dev            # starts every service from the repo root; omit for staging
-reportsDir: plans/reports  # optional; default plans/reports if it exists, else .aoa/reports
+reportsDir: plans/reports  # optional, default plans/reports; a path under .aoa/ stays local
 ```
 
 Resolve `aoa` to absolute paths (`command -v aoa`, or the node binary plus

@@ -29,9 +29,9 @@ so a failed run leaves the previous stage intact and can simply be repeated.
   "pr": "owner/repo#42",
   "stage": "predicted",
   "headSha": "<PR head commit at predict time>",
-  "predictedAt": "2026-12-02T09:30:00+07:00",
-  "issues": [{ "number": 51, "title": "...", "triage": "verify" },
-             { "number": 52, "title": "...", "triage": "needs-human: deletes all orders" }],
+  "predictedAt": "2026-12-02T09:30:00+0700",
+  "issues": [{ "number": 51, "title": "...", "triage": "verify", "verdict": "reproduced" },
+             { "number": 52, "title": "...", "triage": "needs-human: deletes all orders", "verdict": null }],
   "verifiedAt": null,
   "report": null
 }
@@ -70,8 +70,8 @@ Get the PR's state once. gh reads `owner/repo#n` as a branch name, so split it:
    `aoa` command from `.aoa/skill-env.yml`.
 3. Do `aoa-predict` on the PR, including its triage.
 4. Write the state with `stage: predicted`, the PR's current `headRefOid`, `predictedAt`
-   as the ISO 8601 time predict exited (`date +%Y-%m-%dT%H:%M:%S%z`), and each issue with
-   its triage result.
+   as the time predict exited (`date +%Y-%m-%dT%H:%M:%S%z`, offset like `+0700`), and
+   each issue with its triage result and `verdict: null`.
 5. Show aoa-predict's issue table, the PR summary comment link and the state file path,
    and say the next step is the same command after the merge.
 
@@ -79,10 +79,11 @@ Get the PR's state once. gh reads `owner/repo#n` as a branch name, so split it:
 
 1. Do `aoa-verify` on the PR: environment up on the merged code, `aoa verify`, stop the
    environment, write its report.
-2. In that report add a short "Next" section: confirmed bugs to fix (with links), and
-   `needs-human` issues awaiting a person.
-3. Update the state to `stage: verified` with `verifiedAt` and the report path, only if
-   `aoa verify` exited 0. Otherwise keep `predicted`, report the failing issues and the
+2. Fill that report's **Next** section: confirmed bugs to fix (with links),
+   `needs-human` issues awaiting a person, and the other observations worth filing.
+3. Only if `aoa verify` exited 0, update the state: `stage: verified`, `verifiedAt` as the
+   time verify exited (same format as `predictedAt`), the report path, and each issue's
+   `verdict` (`reproduced`, `not-reproduced` or `inconclusive`). Otherwise keep `predicted`, report the failing issues and the
    fix; the next call retries just those, because a recorded verdict removes
    `predicted` from its issue.
 
