@@ -4,7 +4,7 @@ description: "Take one PR through aoa's bug-first loop end to end across two inv
 when_to_use: "Invoke with a PR when the user wants the whole predict-then-verify loop handled, e.g. 'aoa-atoz owner/repo#42', and again with the same PR after it merges."
 argument-hint: "<PR url | owner/repo#n> [--reverify]"
 metadata:
-  version: "1.2.1"
+  version: "1.2.2"
   workflow:
     composes: [aoa-setup, aoa-predict, aoa-verify]
 ---
@@ -70,10 +70,11 @@ name, so split it:
 `--reverify` first sets the state's `stage` back to `predicted` (so an interrupted
 reverify is retried by the `predicted | merged` row), then re-queues the state's issues
 that are open and were triaged `verify`:
-`gh issue edit <n> -R <owner/repo> --add-label predicted` each. aoa replaces the old
-verdict label with the new one. Closed (not-reproduced) issues stay closed unless the
-user names them; reopen those (`gh issue reopen`) before adding `predicted`, so a
-confirmed verdict leaves them open.
+`gh issue edit <n> -R <issues repo> --add-label predicted` each, where `<issues repo>` is
+`issues.repo` from `army-of-ants.yml`, or the PR's `owner/repo` when it is not set. aoa
+replaces the old verdict label with the new one. Closed (not-reproduced) issues stay
+closed unless the user names them; reopen those (`gh issue reopen <n> -R <issues repo>`)
+before adding `predicted`, so a confirmed verdict leaves them open.
 
 ## Run 1: predict
 

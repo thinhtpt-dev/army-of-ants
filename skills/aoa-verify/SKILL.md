@@ -5,7 +5,7 @@ when_to_use: "Invoke after a PR with aoa-predicted issues is merged and deployed
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 compatibility: "macOS and Linux: bash, ps, pgrep, lsof, curl, git, gh"
 metadata:
-  version: "1.3.1"
+  version: "1.3.2"
 ---
 
 # aoa-verify
@@ -135,7 +135,8 @@ when the report is written. `reportsDir` comes from `skill-env.yml`, default
 `.aoa/` is git-ignored; say so in your answer.
 
 Take verdicts from GitHub, not from this run's output, so issues verified by an earlier
-run are not lost: list the PR's issues as in triage but with no `predicted` filter,
+run are not lost: list the PR's issues as in triage (in `issues.repo` from
+`army-of-ants.yml`, or else the PR's repo) but with no `predicted` filter,
 `--json number,title,labels,state`, and map `bug-confirmed` to reproduced,
 `bug-not-reproduced` to not-reproduced, `needs-human` to inconclusive, or to skipped by
 triage when its triage comment says so. An issue that still has `predicted` has no

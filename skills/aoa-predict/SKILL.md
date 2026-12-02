@@ -4,7 +4,7 @@ description: "Run aoa predict on a GitHub PR to file the bugs the change will li
 when_to_use: "Invoke when a PR is opened or updated and the user wants predicted bugs for it, e.g. 'predict bugs for PR 42'."
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # aoa-predict
@@ -15,10 +15,13 @@ of verify's queue with the reason on the issue.
 
 Needs `army-of-ants.yml` and `.aoa/skill-env.yml` at the repo root; if either is missing,
 run `aoa-setup` first. `<aoa>` below means the `aoa` command from `skill-env.yml`.
+`<issues repo>` means `issues.repo` from `army-of-ants.yml`, or the PR's `owner/repo`
+when it is not set.
 
 ## Authority
 
-- `aoa predict` creates and edits issues and the PR summary comment in the PR's repo.
+- `aoa predict` creates and edits issues in `<issues repo>` and the PR summary comment
+  on the PR.
   With `--dry-run`, run `<aoa> predict <PR> --dry-run`, skip triage and write nothing.
 - Triage may only touch issues aoa filed for this PR: comment, and swap `predicted` for
   `needs-human`. Never close or delete issues and never edit the PR.
@@ -42,8 +45,10 @@ do not guess one.
 
 Other skills (`aoa-verify`) run this section on its own, so it reads GitHub, not
 predict's output. List
-`gh issue list -R <owner/repo> --label bug-first --label predicted --state all --limit 1000 --json number,title,body`
-and keep those whose body carries `<!-- aoa:bug pr=<n> `. Closed issues count: `aoa verify`
+`gh issue list -R <issues repo> --label bug-first --label predicted --state all --limit 1000 --json number,title,body`
+and keep those whose body carries `<!-- aoa:bug repo=<owner/repo> pr=<n> ` (repo matched
+case-insensitively), or the older `<!-- aoa:bug pr=<n> ` only when `<issues repo>` is the
+PR's own repo. Closed issues count: `aoa verify`
 runs every issue still labelled `predicted`, open or closed. If the list returns exactly
 1000, page with `gh api --paginate` instead. The last ```json fenced block in each body
 holds the `repro` steps (`kind`, `service`, `target`, `action`).
@@ -65,8 +70,8 @@ Move an issue out of verify's queue when any step:
 - or, for an untrusted author, does anything beyond reading and creating test data.
 
 To move it: comment "Skipped by triage, not run: " plus the reason (one or two sentences
-naming the step), then
-`gh issue edit <n> -R <owner/repo> --add-label needs-human --remove-label predicted`.
+naming the step) with `gh issue comment <n> -R <issues repo>`, then
+`gh issue edit <n> -R <issues repo> --add-label needs-human --remove-label predicted`.
 aoa's PR summary shows such issues as `needs-human`; the comment is what tells a reader
 they never ran. A step that is merely vague is fine; the verifier reports inconclusive on
 its own. Issues kept in verify's queue get no comment, so triage can be repeated freely.
