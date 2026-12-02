@@ -91,16 +91,16 @@ Repro steps run against the real environment and may create data there, so point
 
 ## Claude Code skills
 
-`skills/` holds four Claude Code skills that drive `aoa` end to end. Install them with `scripts/install-skills.sh` (symlinks into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills`; `--uninstall` removes them).
+`skills/` holds four Claude Code skills that drive `aoa` end to end. Install them with `scripts/install-skills.sh` (symlinks into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills`; `--force` replaces a foreign link of the same name, `--uninstall` removes only this repo's links).
 
 | Skill | What it does |
 |---|---|
 | `aoa-setup` | Scans a repo into `army-of-ants.yml`, checks prerequisites in one batch, records `.aoa/skill-env.yml` (the `aoa` command, the env `start` command, `reportsDir`) and runs `kb sync` |
 | `aoa-predict` | Runs `aoa predict` on a PR, then triages each filed issue's repro steps; unsafe or out-of-scope steps move the issue from `predicted` to `needs-human` so verify skips it |
-| `aoa-verify` | Brings the environment up (starts `start` in its own process group when the URLs are down), runs `aoa verify`, stops what it started and writes a report |
-| `aoa-atoz` | The whole loop for one PR across two calls: `/aoa-atoz owner/repo#42` predicts and records `.aoa/state/<owner>-<repo>-<n>.json`; the same call after the merge verifies and writes the report. Fixing confirmed bugs is left to you |
+| `aoa-verify` | Re-triages what is queued, brings up the merged code (starts `start` in its own process group, or checks a running env with `deployedSha` or the user), runs `aoa verify`, stops what it started and writes a report with verdicts read from GitHub labels |
+| `aoa-atoz` | The whole loop for one PR across two calls: `/aoa-atoz owner/repo#42` predicts and records `.aoa/state/<owner>__<repo>__<n>.json`; the same call after the merge verifies and writes the report. Fixing confirmed bugs is left to you |
 
-`.aoa/` lives at the target repo root and ignores itself (`.aoa/.gitignore` is `*`), so nothing is committed.
+`.aoa/` lives at the target repo root and ignores itself (`.aoa/.gitignore` is `*`). The skills never commit: they leave `army-of-ants.yml`, `.aoa/` and the verify reports in `reportsDir` (default `plans/reports`) as untracked files for you to keep or drop.
 
 ## Security model
 
