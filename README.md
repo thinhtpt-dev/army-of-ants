@@ -61,7 +61,13 @@ claude:
 
 ### Central issues repo
 
-By default each predicted-bug issue is filed in the PR's own repo. Set `issues.repo: owner/name` to file every predicted-bug issue in one repo instead, for example when PRs come from several repos. Issue listing, create, edit, close, labels and verdict comments then go to that repo, and aoa creates its labels there. PR data, service mapping and the PR summary comment stay on the PR's repo. Each issue's hidden marker names the PR's repo and number (`<!-- aoa:bug repo=owner/name pr=N fp=… -->`), so PRs with the same number in different repos never share issues. Across repos, the issue names the PR as `owner/repo#N` and the PR summary lists issues as `owner/issues-repo#n`. Issues filed before this marker existed carry no repo; they are still matched when the issues live in the PR's own repo. An `issues`-type KB source (past incidents) can point at the central repo too.
+By default each predicted-bug issue is filed in the PR's own repo. Set `issues.repo: owner/name` to file every predicted-bug issue in one repo instead, for example when PRs come from several repos. Issue listing, create, edit, close, labels and verdict comments then go to that repo, and aoa creates its labels there. PR data, service mapping and the PR summary comment stay on the PR's repo. Across repos, the issue names the PR as `owner/repo#N`, the PR summary lists issues as `owner/issues-repo#n`, and log lines name issues the same way. An `issues`-type KB source (past incidents) can point at the central repo too.
+
+Each issue's hidden marker identifies its PR. In the PR's own repo it is `<!-- aoa:bug pr=N fp=… -->`, as before, so renaming or transferring that repo keeps its issues matched. In a central repo the marker also stores the PR repo's name (`<!-- aoa:bug repo=owner/name pr=N fp=… -->`), so PRs with the same number in different repos never share issues. Because the name is stored, renaming or transferring a source repo orphans its issues in the central repo: aoa no longer matches them to the PR. To recover, edit each marker to the new `owner/name`, or re-predict the PR and close the old issues.
+
+#### Switching to a central repo
+
+Setting `issues.repo` applies to PRs predicted afterwards. Issues of PRs predicted before the switch stay in the PR's repo, where aoa no longer looks: `aoa verify` finds nothing to verify (it prints a warning naming both repos) and `aoa predict` files duplicates in the central repo. Before switching, verify (or finish) the open PRs, or move their issues with `gh issue transfer <n> <central owner/name> -R <PR owner/repo>` and then edit each moved issue's marker to add `repo=<PR owner/name>` (`<!-- aoa:bug repo=owner/name pr=N fp=… -->`).
 
 ## Commands
 
