@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FetchFn } from "../../src/probe/http-probe-execute.js";
 import { parseProbeArgs, ProbeUsageError, readProbeEnv } from "../../src/probe/http-probe-request.js";
-import { executeRepeated, SEQUENTIAL_BUDGET_MS, summaryHeaders } from "../../src/probe/http-probe-repeat.js";
+import { PROBE_TIMEOUT_MS } from "../../src/probe/http-probe-execute.js";
+import { executeRepeated, MAX_REPEAT_OUTPUT_CHARS, SEQUENTIAL_BUDGET_MS, summaryHeaders } from "../../src/probe/http-probe-repeat.js";
 import { runProbeCli } from "../../src/verify-http-probe-cli.js";
 
 const envFor = (dir: string) => ({ AOA_ALLOWED_ORIGINS: JSON.stringify({ api: "https://api.staging.example.com" }), AOA_ARTIFACT_DIR: dir });
@@ -122,6 +123,21 @@ describe("repeated probe execution", () => {
     expect(lines[0]!.length).toBeLessThan(240);
   });
 
+  it("keeps a sequential repeat under the agent's 2-minute Bash timeout", () => {
+    expect(SEQUENTIAL_BUDGET_MS + PROBE_TIMEOUT_MS).toBeLessThanOrEqual(100_000);
+  });
+
+  it("caps the whole repeat output and keeps the status tally", async () => {
+    const headers = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`x-ratelimit-h${i}`, "v".repeat(300)]));
+    const r = await run(["GET", "/x", "--repeat", "20", "--parallel"], (async () => new Response("b".repeat(5000), { status: 200, headers })) as FetchFn);
+    expect(r.out.length).toBeLessThanOrEqual(MAX_REPEAT_OUTPUT_CHARS + 100);
+    expect(r.out).toMatch(/headers: [^\n]{400}…\n/);
+    expect(r.out.trimEnd().endsWith("statuses: 200 x20")).toBe(true);
+    const cap = /\[\.\.\. output capped at 20000 chars: copies (\d+)-20 not shown/.exec(r.out);
+    if (cap) expect(Number(cap[1])).toBeGreaterThan(5);
+    else expect(r.out).toContain("[20/20]");
+  });
+
   it("keeps the origin lock on redirects inside each repeated copy", async () => {
     const urls: string[] = [];
     const f = (async (url: string) => {
@@ -146,7 +162,7 @@ describe("repeated probe execution", () => {
     const req = parseProbeArgs(["GET", "/slow", "--repeat", "5"], probeEnv);
     const out = await executeRepeated(req, probeEnv.allowedOrigins, mkdtempSync(join(tmpdir(), "aoa-probe-repeat-")), f, () => clock);
     expect(calls).toBe(Math.ceil(SEQUENTIAL_BUDGET_MS / 40_000));
-    expect(out.filter((o) => !o.ok).map((o) => (o.ok ? "" : o.error))).toEqual(Array(5 - calls).fill("not sent: the 90s --repeat time budget was used up"));
+    expect(out.filter((o) => !o.ok).map((o) => (o.ok ? "" : o.error))).toEqual(Array(5 - calls).fill(`not sent: the ${SEQUENTIAL_BUDGET_MS / 1000}s --repeat time budget was used up`));
   });
 
   it("reports a copy whose exchange could not be saved without losing the others", async () => {
