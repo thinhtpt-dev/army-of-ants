@@ -89,6 +89,19 @@ GitHub is updated in the order comment, then labels (verdict added, `predicted` 
 
 Repro steps run against the real environment and may create data there, so point `deployedUrl` at staging or local, never at production.
 
+## Claude Code skills
+
+`skills/` holds four Claude Code skills that drive `aoa` end to end. Install them with `scripts/install-skills.sh` (symlinks into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills`; `--force` replaces a foreign link of the same name, `--uninstall` removes only this repo's links).
+
+| Skill | What it does |
+|---|---|
+| `aoa-setup` | Scans a repo into `army-of-ants.yml`, checks prerequisites in one batch, records `.aoa/skill-env.yml` (the `aoa` command, the env `start` command, `reportsDir`) and runs `kb sync` |
+| `aoa-predict` | Runs `aoa predict` on a PR, then triages each filed issue's repro steps; unsafe or out-of-scope steps move the issue from `predicted` to `needs-human` so verify skips it |
+| `aoa-verify` | Re-triages what is queued, brings up the merged code (starts `start` in its own process group, or checks a running env with `deployedSha` or the user), runs `aoa verify`, stops what it started and writes a report with verdicts read from GitHub labels |
+| `aoa-atoz` | The whole loop for one PR across two calls: `/aoa-atoz owner/repo#42` predicts and records `.aoa/state/<owner>__<repo>__<n>.json`; the same call after the merge verifies and writes the report. Fixing confirmed bugs is left to you |
+
+`.aoa/` lives at the target repo root and ignores itself (`.aoa/.gitignore` is `*`). The skills never commit: they leave `army-of-ants.yml`, `.aoa/` and the verify reports in `reportsDir` (default `plans/reports`) as untracked files for you to keep or drop.
+
 ## Security model
 
 PR titles, bodies and diffs, and mirrored issue bodies are untrusted text that reaches the model, and the predicted repro steps verify executes are derived from it. The operator's machine holds credentials (`gh` token, cloud credentials). aoa therefore runs every `claude -p` call like this:
