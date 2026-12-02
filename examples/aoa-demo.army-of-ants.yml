@@ -1,0 +1,31 @@
+# Example config for the aoa-demo repo (web + api running locally).
+home: ~/.army-of-ants/aoa-demo
+services:
+  - name: api
+    repo: thinhtpt-dev/aoa-demo
+    path: api
+    deployedUrl: http://localhost:4001
+    description: JSON shop API (products, orders, pricing)
+    integratesWith: [web]
+  - name: web
+    repo: thinhtpt-dev/aoa-demo
+    path: web
+    deployedUrl: http://localhost:4000
+    description: Static storefront calling the api from the browser
+    integratesWith: [api]
+kb:
+  sources:
+    - type: local
+      name: demo-docs
+      path: ../../aoa-demo/docs
+    - type: git
+      name: demo-main
+      url: https://github.com/thinhtpt-dev/aoa-demo.git
+      ref: main
+    - type: issues
+      name: demo-bugs
+      repo: thinhtpt-dev/aoa-demo
+      labels: [bug, bug-confirmed]
+predict:
+  maxBugs: 8
+  topK: 12

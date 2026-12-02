@@ -5,6 +5,7 @@ import { loadConfig } from "./config.js";
 import { syncKb } from "./kb/kb-sync.js";
 import { searchKb } from "./kb/kb-search.js";
 import { predictForPr } from "./predict.js";
+import { installSignalCleanupHandlers } from "./process-cleanup-registry.js";
 import { verifyForPr } from "./verify.js";
 
 const program = new Command();
@@ -44,7 +45,11 @@ program
     await verifyForPr(cfg(), pr, { dryRun: !!o.dryRun, allowUnmerged: !!o.allowUnmerged });
   });
 
+// Signals run the registered cleanups (temp dirs, detached claude groups), then exit 130/143/129.
+installSignalCleanupHandlers();
+
+// exitCode instead of process.exit: pending cleanups and stderr writes finish before exiting.
 program.parseAsync().catch((e: unknown) => {
   console.error(e instanceof Error ? e.message : e);
-  process.exit(1);
+  process.exitCode = 1;
 });
