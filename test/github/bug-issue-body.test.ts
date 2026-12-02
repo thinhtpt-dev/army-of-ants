@@ -58,9 +58,9 @@ describe("issue body", () => {
   it("round-trips marker and bug JSON, even with backticks in text", () => {
     const bug = sampleBug();
     const body = renderBugIssueBody(ref, bug);
-    expect(body).toContain(bugMarker("acme/shop", 12, bugFingerprint(12, bug)));
+    expect(body).toContain(bugMarker(undefined, 12, bugFingerprint(12, bug)));
     expect(body.split("```json").length).toBe(2);
-    expect(parseBugIssueBody(body)).toEqual({ repo: "acme/shop", pr: 12, fp: bugFingerprint(12, bug), bug });
+    expect(parseBugIssueBody(body)).toEqual({ pr: 12, fp: bugFingerprint(12, bug), bug });
   });
 
   it("shows why a diff-only review misses the bug, only when whyHidden is set", () => {

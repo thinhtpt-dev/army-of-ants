@@ -10,6 +10,7 @@ import { editIssueLabels, ensureLabels } from "../../src/github/labels.js";
 import { resetCommentLoginCache, upsertOwnMarkerComment } from "../../src/github/own-marker-comment.js";
 import { crossRepoRef, issuesRepoFor, sameRepo } from "../../src/github/pr-ref.js";
 import { renderPrSummary } from "../../src/github/pr-summary-comment.js";
+import { verifyIssuesSequentially, type VerifyActions } from "../../src/verify-issues-sequentially.js";
 import { sampleBug } from "./sample-bug-fixture.js";
 
 vi.mock("../../src/github/gh-cli.js", async (orig) => ({ ...(await orig<object>()), runGh: vi.fn(async () => ""), runGhJson: vi.fn(async () => []) }));
@@ -18,16 +19,24 @@ const shop = { owner: "acme", repo: "shop", number: 12 };
 const web = { owner: "acme", repo: "web", number: 12 };
 const CENTRAL = "acme/bugs";
 const fp = bugFingerprint(12, sampleBug());
-const legacyBody = (): string => renderBugIssueBody(shop, sampleBug()).replace("repo=acme/shop ", "");
+/** Default mode (issues in the PR's own repo): the marker has no repo, as before central repos existed. */
+const ownRepoBody = (): string => renderBugIssueBody(shop, sampleBug());
 
 describe("bug marker", () => {
-  it("writes the PR repo and parses both the new and the old form", () => {
+  it("writes the PR repo only in a central repo and parses both forms", () => {
     expect(bugMarker("acme/shop", 12, fp)).toBe(`<!-- aoa:bug repo=acme/shop pr=12 fp=${fp} -->`);
+    expect(bugMarker(undefined, 12, fp)).toBe(`<!-- aoa:bug pr=12 fp=${fp} -->`);
     expect(parseBugIssueBody(renderBugIssueBody(shop, sampleBug(), CENTRAL))).toMatchObject({ repo: "acme/shop", pr: 12, fp });
-    const old = parseBugIssueBody(legacyBody());
+    const old = parseBugIssueBody(ownRepoBody());
     expect(old).toMatchObject({ pr: 12, fp });
     expect(old).not.toHaveProperty("repo");
     expect(old?.bug).toEqual(sampleBug());
+  });
+
+  it("default-mode bodies carry no repo, exactly like the format before central repos", () => {
+    expect(ownRepoBody()).toContain(`<!-- aoa:bug pr=12 fp=${fp} -->`);
+    expect(ownRepoBody()).not.toContain("repo=");
+    expect(renderBugIssueBody(shop, sampleBug(), "ACME/Shop")).not.toContain("repo=");
   });
 
   it("keeps the fingerprint independent of the repo, so re-predicts update older issues", () => {
@@ -42,10 +51,18 @@ describe("issueBelongsToPr", () => {
     expect(issueBelongsToPr({ repo: "acme/shop", pr: 13 }, shop, CENTRAL)).toBe(false);
   });
 
-  it("counts a legacy marker only when the issues live in the PR's own repo", () => {
+  it("counts a marker without a repo only when the issues live in the PR's own repo", () => {
     expect(issueBelongsToPr({ pr: 12 }, shop, "acme/shop")).toBe(true);
     expect(issueBelongsToPr({ pr: 12 }, shop, "ACME/shop")).toBe(true);
     expect(issueBelongsToPr({ pr: 12 }, shop, CENTRAL)).toBe(false);
+  });
+
+  it("default mode keeps matching a PR repo's issues after the repo is renamed or transferred", () => {
+    const renamed = { owner: "acme-labs", repo: "storefront", number: 12 };
+    const meta = parseBugIssueBody(ownRepoBody())!;
+    expect(issueBelongsToPr(meta, renamed, "acme-labs/storefront")).toBe(true);
+    const line = JSON.stringify({ number: 4, title: "t", body: ownRepoBody(), state: "open", url: "u", labels: ["bug-first"], isPr: false });
+    expect(parseBugIssueLines(line, renamed, "acme-labs/storefront").map((i) => i.number)).toEqual([4]);
   });
 
   it("splits one central listing between two repos with the same PR number", () => {
@@ -53,11 +70,11 @@ describe("issueBelongsToPr", () => {
     const out = [
       line(1, renderBugIssueBody(shop, sampleBug(), CENTRAL)),
       line(2, renderBugIssueBody(web, sampleBug(), CENTRAL)),
-      line(3, legacyBody()),
+      line(3, ownRepoBody()),
     ].join("\n");
     expect(parseBugIssueLines(out, shop, CENTRAL).map((i) => i.number)).toEqual([1]);
     expect(parseBugIssueLines(out, web, CENTRAL).map((i) => i.number)).toEqual([2]);
-    // In the PR's own repo, the legacy issue still belongs to the PR.
+    // In the PR's own repo, the issue without a repo still belongs to the PR.
     expect(parseBugIssueLines(out, shop, "acme/shop").map((i) => i.number)).toEqual([1, 3]);
   });
 });
@@ -130,5 +147,21 @@ describe("issue helpers target the issues repo", () => {
     expect(calls[0]![1]).toBe("repos/acme/bugs/issues/42/comments");
     expect(calls[1]!.slice(0, 4)).toEqual(["api", "-X", "POST", "repos/acme/bugs/issues/42/comments"]);
     expect(calls[3]!.slice(0, 4)).toEqual(["api", "-X", "PATCH", "repos/acme/bugs/issues/comments/7"]);
+  });
+});
+
+describe("verify log lines", () => {
+  it("name issues with the given issueRef, #N by default", async () => {
+    const lines: string[] = [];
+    const actions: VerifyActions = {
+      verify: async () => { throw new Error("claude missing"); },
+      renderComment: () => "", comment: async () => undefined, editLabels: async () => undefined, close: async () => undefined,
+      log: (l) => void lines.push(l),
+    };
+    const central = await verifyIssuesSequentially([{ number: 5, bug: sampleBug() }], actions, { dryRun: true, issueRef: (n) => `acme/bugs#${n}` });
+    expect(central.failures).toEqual(["acme/bugs#5: verifier failed: claude missing"]);
+    expect(lines[0]).toMatch(/^\[aoa\] acme\/bugs#5: verifier failed/);
+    const own = await verifyIssuesSequentially([{ number: 5, bug: sampleBug() }], actions, { dryRun: true });
+    expect(own.failures).toEqual(["#5: verifier failed: claude missing"]);
   });
 });

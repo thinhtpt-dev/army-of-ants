@@ -22,15 +22,20 @@ export function bugFingerprint(pr: number, bug: Pick<PredictedBug, "service" | "
   return createHash("sha1").update(key).digest("hex").slice(0, 12);
 }
 
-/** Hidden marker naming the PR (repo + number) and fingerprint; the repo lets one central issues repo serve many PR repos. */
-export const bugMarker = (prRepo: string, pr: number, fp: string): string => `<!-- aoa:bug repo=${prRepo} pr=${pr} fp=${fp} -->`;
+/**
+ * Hidden marker naming the PR and fingerprint. `prRepo` is written only for a central issues repo,
+ * where it tells PRs of different repos apart; an issue in the PR's own repo omits it, so it keeps
+ * matching after that repo is renamed or transferred.
+ */
+export const bugMarker = (prRepo: string | undefined, pr: number, fp: string): string =>
+  `<!-- aoa:bug ${prRepo ? `repo=${prRepo} ` : ""}pr=${pr} fp=${fp} -->`;
 
-/** Accepts the current marker and the older one without `repo=`. */
+/** Accepts markers with and without `repo=`. */
 const MARKER_RE = /<!-- aoa:bug (?:repo=([\w.-]+\/[\w.-]+) )?pr=(\d+) fp=([0-9a-f]{12}) -->/;
 const JSON_BLOCK_RE = /```json\n([\s\S]*?)\n```/g;
 
 export interface ParsedBugIssue {
-  /** The PR's `owner/name`; undefined for issues filed before the marker named it. */
+  /** The PR's `owner/name`; set only on issues filed in a central issues repo. */
   repo?: string;
   pr: number;
   fp: string;
@@ -52,7 +57,7 @@ export function renderBugIssueBody(ref: PrRef, bug: PredictedBug, issuesRepo: st
   // Backticks are escaped inside the JSON so LLM text containing ``` can never close the fence early.
   const json = JSON.stringify(bug, null, 2).replace(/`/g, "\\u0060");
   return [
-    bugMarker(prRepo, ref.number, fp),
+    bugMarker(sameRepo(issuesRepo, prRepo) ? undefined : prRepo, ref.number, fp),
     `> 🐜 Predicted by **army-of-ants** for PR ${crossRepoRef(issuesRepo, prRepo, ref.number)}. Verification runs after the PR is merged and deployed.`,
     "",
     `**Service:** \`${bug.service}\` · **Type:** ${bug.type} · **Severity:** ${bug.severity}${bug.hiddenness ? ` · **Hiddenness:** ${bug.hiddenness}` : ""}`,
@@ -100,8 +105,8 @@ export function parseBugIssueBody(body: string): ParsedBugIssue | null {
 
 /**
  * Whether a parsed marker belongs to PR `ref` when listed from `issuesRepo`: same PR number and
- * either the marker's repo is the PR's repo, or (older markers without a repo) the issues live
- * in the PR's own repo, which was the only place aoa filed them then.
+ * either the marker's repo is the PR's repo, or the marker has no repo and the issues live in
+ * the PR's own repo.
  */
 export function issueBelongsToPr(meta: Pick<ParsedBugIssue, "repo" | "pr">, ref: PrRef, issuesRepo: string): boolean {
   if (meta.pr !== ref.number) return false;
