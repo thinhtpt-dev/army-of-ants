@@ -91,17 +91,17 @@ gets any HTTP status.
      ```
 
      If it says `env.pid` exists, an earlier run left an environment: do section 4 first.
+     If it says the start exited immediately, show `.aoa/run/env.log` and stop.
   5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
      `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`,
-     then run `aoa-env.sh check`. It fails when the started process died or its log
-     reports a port conflict, which means something else (an old server, a container that
-     restarted on its own) is answering. Every URL was down before the start, so a passing
-     check means the merged code answers; do not compare process groups, since Turborepo
-     tasks and containers listen from their own. If a URL never answers or the check
-     fails, show the tail of `.aoa/run/env.log`, do section 4 (stop), and report the
-     environment as the blocker. A `start` that exits by design (a detached
-     `docker compose up -d`) fails the check: confirm with the user that its containers
-     run the merged code.
+     then run `aoa-env.sh check <port>...` with every local `deployedUrl` port. It passes
+     only when the started process is alive, its log shows no port conflict, and each
+     port's listener is that process or one of its descendants (Turborepo tasks count;
+     they keep their parent). That is the proof the merged code answers. If a URL never
+     answers or the check fails, show the tail of `.aoa/run/env.log`, do section 4
+     (stop), and report the environment as the blocker. A `start` that daemonizes (a
+     detached `docker compose up -d`) cannot pass this check: such environments need
+     `deployedSha` instead.
 - **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
@@ -118,9 +118,8 @@ cause is fixed. Never retry in a loop: a retry re-runs state-changing repro step
 
 Do this even when verify failed. Run `aoa-env.sh stop`: it sends TERM to the started
 group and to every recorded descendant that is still the same process (pid and start
-time), so a reused pid is never touched. If it lists survivors, run `aoa-env.sh kill` in
-a separate, later command; it sends KILL to them and clears the run files once nothing
-is left. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
+time, so a reused pid is never touched), and clears the run files when everything is
+gone. If it prints `still alive`, run `aoa-env.sh kill` in a separate, later command. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
 nothing); a listener left over (a child that left the group, a container) is reported with
 its pid and command for the user to stop, not killed. Then check out the branch recorded
 in step 2.
