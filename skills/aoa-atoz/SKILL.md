@@ -4,7 +4,7 @@ description: "Take one PR through aoa's bug-first loop end to end across two inv
 when_to_use: "Invoke with a PR when the user wants the whole predict-then-verify loop handled, e.g. 'aoa-atoz owner/repo#42', and again with the same PR after it merges."
 argument-hint: "<PR url | owner/repo#n> [--reverify]"
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   workflow:
     composes: [aoa-setup, aoa-predict, aoa-verify]
 ---
@@ -24,10 +24,11 @@ Fixing confirmed bugs is out of scope: list them in the report for the user to r
 if missing). Read it first, write it last, and write it only after the step succeeded,
 so a failed run leaves the previous stage intact and can simply be repeated.
 
-Before anything else take the PR's lock: `mkdir .aoa/state/<owner>__<repo>__<n>.lock`.
-If it already exists, another call is running: stop and say so (offer to remove the lock
+Before anything else take the PR's lock:
+`mkdir -p .aoa/state && mkdir .aoa/state/<owner>__<repo>__<n>.lock` (the second `mkdir` has
+no `-p`, so it fails when the lock exists). If it does, another call is running: stop and say so (offer to remove the lock
 only when no `aoa` process for this PR is running). Remove the lock when the call ends,
-whatever the outcome. Overlapping calls would file duplicates or kill each other's
+whatever the outcome; stopping to ask the user ends the call too. Overlapping calls would file duplicates or kill each other's
 environment.
 
 ```json
@@ -65,10 +66,13 @@ name, so split it:
 | `predicted` | merged | **Run 2** |
 | missing | merged | Ask: predicting after the merge cannot steer review; offer run 1 then run 2 |
 
-`--reverify` re-queues the state's issues that are open and were triaged `verify`:
+`--reverify` first sets the state's `stage` back to `predicted` (so an interrupted
+reverify is retried by the `predicted | merged` row), then re-queues the state's issues
+that are open and were triaged `verify`:
 `gh issue edit <n> -R <owner/repo> --add-label predicted` each. aoa replaces the old
 verdict label with the new one. Closed (not-reproduced) issues stay closed unless the
-user names them.
+user names them; reopen those (`gh issue reopen`) before adding `predicted`, so a
+confirmed verdict leaves them open.
 
 ## Run 1: predict
 
@@ -91,7 +95,7 @@ user names them.
    what it started and writes its report.
 2. Fill that report's **Next** section: confirmed bugs to fix (with links),
    `needs-human` issues awaiting a person, and the other observations worth filing.
-3. Only if aoa-verify finished done (verify exited 0, or nothing was queued), update the
+3. Only if aoa-verify finished done (verify exited 0), update the
    state: `stage: verified`, `verifiedAt` as the time verify exited (same format as
    `predictedAt`), the report path, and each issue's triage and `verdict` from the
    report's table, which reads GitHub labels (`reproduced`, `not-reproduced`,

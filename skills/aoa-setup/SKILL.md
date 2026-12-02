@@ -4,7 +4,7 @@ description: "Set up the aoa bug-first CLI for a repository: scan its services a
 when_to_use: "Invoke when a repo has no army-of-ants.yml yet, when aoa says its config is invalid, or when the user asks to onboard a repo to aoa."
 argument-hint: "[repo path] [--staging <url,...>]"
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # aoa-setup
@@ -79,7 +79,7 @@ Check all of these, then report every gap together with its fix command:
 | private `git` sources | `git ls-remote <url>` succeeds; fix with `gh auth setup-git` |
 | `claude auth status` | `loggedIn: true` (Bedrock/Vertex are unsupported by aoa) |
 | aoa built | `<army-of-ants>/dist/cli.js` and `dist/verify-http-probe-cli.js` exist (`pnpm build`) |
-| Playwright Chromium | only if a service serves pages (returns `text/html`, or has `public/`/`index.html`): a `chromium-*` folder exists in `$PLAYWRIGHT_BROWSERS_PATH`, else `~/Library/Caches/ms-playwright` (macOS) or `~/.cache/ms-playwright` (Linux); fix with `npx -y @playwright/mcp@0.0.86 install-browser chromium`. aoa's verify preflight checks the exact pinned build, so treat this as a first pass |
+| Playwright Chromium | only if a service serves pages (returns `text/html`, or has `public/`/`index.html`): `npx -y @playwright/mcp@0.0.86 install-browser --dry-run chromium` prints an install location, and that path exists (the same check aoa's verify preflight runs); fix with `npx -y @playwright/mcp@0.0.86 install-browser chromium` |
 | App-token login | when `gh api user` is refused, `AOA_GITHUB_LOGIN` is set to the bot's exact login |
 
 ## 4. Validate and sync

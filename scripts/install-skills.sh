@@ -7,6 +7,7 @@
 # Exits 1 when any skill was skipped.
 set -euo pipefail
 mode="${1:-}"
+case "$mode" in ""|--force|--uninstall) ;; *) echo "usage: $0 [--uninstall | --force]" >&2; exit 2 ;; esac
 src="$(cd "$(dirname "$0")/../skills" && pwd -P)"
 dest="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 mkdir -p "$dest"

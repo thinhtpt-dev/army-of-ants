@@ -4,19 +4,21 @@ description: "Verify a merged PR's predicted bugs with aoa verify: triage what i
 when_to_use: "Invoke after a PR with aoa-predicted issues is merged and deployed (or running locally), e.g. 'verify the predicted bugs of PR 42'."
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # aoa-verify
 
-Outcome: every issue of the PR still labelled `predicted` is triaged, then gets a verdict
-on GitHub (`bug-confirmed` open, `bug-not-reproduced` closed, `needs-human` open) from an
-environment proven to run the merged code; a report file lists the verdicts, and no
-process this skill started is left running.
+Outcome: every issue of the merged PR still labelled `predicted` is triaged, then gets a
+verdict on GitHub (`bug-confirmed` open, `bug-not-reproduced` closed, `needs-human` open)
+from an environment proven to run the merged code; a report file lists the verdicts, and
+no process this skill started is left running.
 
 Needs `army-of-ants.yml` and `.aoa/skill-env.yml` at the repo root (`aoa-setup` creates
 them). `<aoa>` below means the `aoa` command from `skill-env.yml`. PR facts come from
 `gh pr view <n> -R <owner/repo> --json baseRefName,mergeCommit --jq '.baseRefName, .mergeCommit.oid'`.
+An unmerged PR has no merge commit to prove, so this skill does not verify it; the raw
+CLI's `--allow-unmerged` is the user's own call.
 
 ## Authority
 
@@ -24,17 +26,29 @@ them). `<aoa>` below means the `aoa` command from `skill-env.yml`. PR facts come
   create data there. Run it only when those URLs are local or staging. If a
   `deployedUrl` looks like production, stop and ask.
 - It comments on, relabels and closes the PR's aoa issues and edits the PR summary.
-  `--dry-run` writes nothing to GitHub but still runs the repro steps against the
-  environment, data changes included.
+- `--dry-run` writes nothing to GitHub, so triage only classifies (no comment, no
+  label). aoa has no per-issue filter, so if triage would move any issue out, do not run
+  `aoa verify --dry-run` at all: it would execute those steps. Report the would-be moves.
 - Start only the `start` command from `skill-env.yml`; stop only processes you started,
   never by port.
+
+## 0. Lock
+
+One environment and one checkout serve the whole repo, so take the repo's verify lock:
+`mkdir -p .aoa && mkdir .aoa/verify.lock` (the second `mkdir` has no `-p`, so it fails
+when the lock exists). If it exists, another verify is running: stop and say so (offer to
+remove it only when no `aoa verify` and no process from `.aoa/run/env.pid` is running).
+Remove the lock at the end, whatever the outcome, including when you stop to ask.
 
 ## 1. Triage gate
 
 Do `aoa-predict`'s section 2 (triage) on the PR. Issues can reach verify's queue without
 it (predict run by CI or the raw CLI, a re-predict after the last triage), and triage is
-the only control on what the steps do. If no issue of the PR keeps `predicted`, skip to
-the report: there is nothing to run.
+the only control on what the steps do.
+
+If no issue of the PR keeps `predicted`, skip the environment: run `aoa verify` alone,
+which then needs no environment and only closes not-reproduced issues whose close failed
+in an earlier run, and go to the report.
 
 ## 2. Environment on the merged code
 
@@ -42,46 +56,53 @@ A verdict from old code can close a real bug, so the environment must provably i
 `mergeCommit`. Mark a URL as answering when `curl -s -o /dev/null --max-time 10 <url>`
 gets any HTTP status.
 
-- **URLs answer and `skill-env.yml` has `deployedSha`** (a command printing the commit the
-  environment runs): use them when `git merge-base --is-ancestor <mergeCommit> <that sha>`
-  succeeds after a `git fetch`; otherwise report that the deploy is behind and stop.
-- **URLs answer, no `deployedSha`**: something you did not start is serving them. Stop and
-  ask the user to confirm it runs `<mergeCommit>`, or to stop it so you can start the
-  merged code.
-- **URLs down, `start` set**: start the merged code:
+- **Some or all URLs answer and `skill-env.yml` has `deployedSha`** (a command printing
+  the commit the environment runs): use them when every URL answers and
+  `git merge-base --is-ancestor <mergeCommit> <that sha>` succeeds after a `git fetch`;
+  otherwise report that the deploy is down or behind and stop.
+- **Some or all URLs answer, no `deployedSha`**: something you did not start is serving
+  them, possibly old code. Stop and ask the user to confirm it runs `<mergeCommit>`, or to
+  stop it so you can start the merged code. Never start `start` next to it: dev servers
+  move to a free port and the old one keeps answering.
+- **All URLs down, `start` set**: start the merged code:
   1. Tracked files must be clean: `git status --porcelain --untracked-files=no` prints
-     nothing, otherwise stop and ask. Untracked `army-of-ants.yml` and `.aoa/` are fine.
+     nothing, otherwise stop and ask.
   2. Record the current branch (`git rev-parse --abbrev-ref HEAD`, or the sha when it
      prints `HEAD`). Then `git checkout <baseRefName> && git pull --ff-only origin <baseRefName>`
-     and check `git merge-base --is-ancestor <mergeCommit> HEAD`. If the base branch is
-     checked out in another worktree, stop and ask.
+     and check `git merge-base --is-ancestor <mergeCommit> HEAD`. If the checkout fails
+     (the base branch is in another worktree, or an untracked `army-of-ants.yml` would be
+     overwritten by a committed one), stop and ask.
   3. Check the binary `start` uses is on PATH (`command -v pnpm` for `pnpm dev`); `start`
      runs with the user's PATH, unlike the absolute `aoa` command.
   4. Start it in its own process group, with a log, from bash (the tool shell may be
-     zsh). Pass `start` through an environment variable so quotes and `&&` survive:
+     zsh). The quoted heredoc keeps any quotes or `&&` in `start` intact:
 
      ```bash
-     mkdir -p .aoa/run && [ -f .aoa/.gitignore ] || echo '*' > .aoa/.gitignore
-     START='<start>' bash -c 'set -m; nohup bash -c "$START" < /dev/null > .aoa/run/env.log 2>&1 & echo $! > .aoa/run/env.pid'
+     mkdir -p .aoa/run && { [ -f .aoa/.gitignore ] || echo '*' > .aoa/.gitignore; }
+     cat > .aoa/run/start.sh <<'AOA_START'
+     <start>
+     AOA_START
+     bash -c 'set -m; nohup bash .aoa/run/start.sh < /dev/null > .aoa/run/env.log 2>&1 & echo $! > .aoa/run/env.pid'
      ps -o pid,pgid -p "$(cat .aoa/run/env.pid)"   # pid and pgid must match
      ```
 
   5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
      `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`.
-     If one never answers, show the tail of `.aoa/run/env.log`, do step 4, and report
+     Then prove each local port is yours: `ps -o pgid= -p "$(lsof -nP -iTCP:<port> -sTCP:LISTEN -t | head -1)"`
+     must print the pgid from step 4. If a URL never answers or a port belongs to someone
+     else, show the tail of `.aoa/run/env.log`, do section 4 (stop), and report
      the environment as the blocker.
-- **URLs down, no `start`**: report that the deployment is down.
+- **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
 
-Run `<aoa> -c <repo>/army-of-ants.yml verify <PR>` from the repo root (add
-`--allow-unmerged` only when the user asked). Each issue is one claude run of up to
-10 minutes, roughly $0.10 to $0.30: run it in the background and wait for it to exit, so
-the shell tool's timeout cannot kill it mid-issue. aoa's preflight checks the URLs, its
-HTTP probe and Playwright before any GitHub write; a preflight failure means nothing was
-touched, so fix the cause it names and rerun. A non-zero exit after preflight leaves the
-failed issues on `predicted`; they are safe to rerun once the cause is fixed. Never retry
-in a loop: a retry re-runs state-changing repro steps.
+Run `<aoa> -c <repo>/army-of-ants.yml verify <PR>` from the repo root. Each issue is one
+claude run of up to 10 minutes, roughly $0.10 to $0.30: run it in the background and wait
+for it to exit, so the shell tool's timeout cannot kill it mid-issue. aoa's preflight
+checks the URLs, its HTTP probe and Playwright before any GitHub write; a preflight
+failure means nothing was touched, so fix the cause it names and rerun. A non-zero exit
+after preflight leaves the failed issues on `predicted`; they are safe to rerun once the
+cause is fixed. Never retry in a loop: a retry re-runs state-changing repro steps.
 
 ## 4. Stop what you started
 
@@ -101,15 +122,17 @@ when the report is written. `reportsDir` comes from `skill-env.yml`, default
 `.aoa/` is git-ignored; say so in your answer.
 
 Take verdicts from GitHub, not from this run's output, so issues verified by an earlier
-run are not lost: list the PR's issues as in triage but with `--state all` and no
-`predicted` filter, `--json number,title,labels,state`, and map `bug-confirmed` to
-reproduced, `bug-not-reproduced` to not-reproduced, `needs-human` to inconclusive, or to
-skipped by triage when its triage comment says so. The report holds:
+run are not lost: list the PR's issues as in triage but with no `predicted` filter,
+`--json number,title,labels,state`, and map `bug-confirmed` to reproduced,
+`bug-not-reproduced` to not-reproduced, `needs-human` to inconclusive, or to skipped by
+triage when its triage comment says so. An issue that still has `predicted` has no
+verdict yet, whatever older label it carries. The report holds:
 
 - the PR and its merge commit, and the environment used with how its code was proven;
 - one row per issue: number, title, verdict, one-line evidence summary, artifact folder
   `<aoa home>/artifacts/<owner>-<repo>-<n>/<issue>/`;
-- any issue that kept `predicted`, with its reason;
+- any issue that kept `predicted`, and any `bug-not-reproduced` issue still open, with
+  the reason;
 - **Other observations**: defects the verifier noticed outside the predicted bugs (from
   `aoa verify` output and the verdict comments), listed for the user to triage, never
   filed automatically;
@@ -120,7 +143,8 @@ Use issue numbers and file names, never tokens or full request bodies with secre
 
 ## Done
 
-Done means `aoa verify` exited 0 (or nothing was queued after triage), the report exists,
-the started environment is stopped with its ports free, and the original branch is
-checked out. A partial run (non-zero exit, env never came up or not proven current) is
-reported as partial with the failing issues and the fix to try.
+Done means `aoa verify` exited 0, the report exists, the started environment is stopped
+with its ports free, the original branch is checked out, and the lock is gone. A partial
+run (non-zero exit, env never came up or not proven current) is reported as partial with
+the failing issues and the fix to try. A dry run is done when the report lists the
+triage classification and, if it ran, the dry-run verdicts.
