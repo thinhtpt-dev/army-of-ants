@@ -4,7 +4,7 @@ description: "Verify a merged PR's predicted bugs with aoa verify: triage what i
 when_to_use: "Invoke after a PR with aoa-predicted issues is merged and deployed (or running locally), e.g. 'verify the predicted bugs of PR 42'."
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # aoa-verify
@@ -38,7 +38,8 @@ One environment and one checkout serve the whole repo, so take the repo's verify
 `mkdir -p .aoa && mkdir .aoa/verify.lock` (the second `mkdir` has no `-p`, so it fails
 when the lock exists). If it exists, another verify is running: stop and say so (offer to
 remove it only when no `aoa verify` and no process from `.aoa/run/env.pid` is running).
-Remove the lock at the end, whatever the outcome, including when you stop to ask.
+Remove the lock at the end, whatever the outcome, including when you stop to ask; when
+the user's answer resumes the work, take it again.
 
 ## 1. Triage gate
 
@@ -88,10 +89,10 @@ gets any HTTP status.
 
   5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
      `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`.
-     Then prove each local port is yours: `ps -o pgid= -p "$(lsof -nP -iTCP:<port> -sTCP:LISTEN -t | head -1)"`
-     must print the pgid from step 4. If a URL never answers or a port belongs to someone
-     else, show the tail of `.aoa/run/env.log`, do section 4 (stop), and report
-     the environment as the blocker.
+     Every URL was down before the start and the lock keeps other verifies out, so what
+     answers now is the merged code (Turborepo tasks and containers listen from other
+     process groups, so do not compare groups). If a URL never answers, show the tail of
+     `.aoa/run/env.log`, do section 4 (stop), and report the environment as the blocker.
 - **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
@@ -106,9 +107,12 @@ cause is fixed. Never retry in a loop: a retry re-runs state-changing repro step
 
 ## 4. Stop what you started
 
-Do this even when verify failed. If `.aoa/run/env.pid` exists from this run, send
-`kill -TERM -- -<pgid>` (the pid in the file). In a separate, later command check
-`pgrep -g <pgid>`; if it still finds processes, send `kill -KILL -- -<pgid>`. Delete the
+Do this even when verify failed. If `.aoa/run/env.pid` exists from this run, first list
+its descendants, since some (Turborepo tasks) run in their own process groups:
+`bash -c 'd() { for c in $(pgrep -P "$1"); do echo "$c"; d "$c"; done; }; d <pid>'`.
+Then send `kill -TERM -- -<pgid> <descendant pids>` (pgid is the pid in the file). In a separate, later command check
+`pgrep -g <pgid>`; if it still finds processes, send `kill -KILL -- -<pgid>` and KILL the
+descendants still alive. Delete the
 pid file. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
 nothing); a listener left over (a child that left the group, a container) is reported with
 its pid and command for the user to stop, not killed. Then check out the branch recorded

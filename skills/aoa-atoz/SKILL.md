@@ -4,7 +4,7 @@ description: "Take one PR through aoa's bug-first loop end to end across two inv
 when_to_use: "Invoke with a PR when the user wants the whole predict-then-verify loop handled, e.g. 'aoa-atoz owner/repo#42', and again with the same PR after it merges."
 argument-hint: "<PR url | owner/repo#n> [--reverify]"
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
   workflow:
     composes: [aoa-setup, aoa-predict, aoa-verify]
 ---
@@ -28,7 +28,8 @@ Before anything else take the PR's lock:
 `mkdir -p .aoa/state && mkdir .aoa/state/<owner>__<repo>__<n>.lock` (the second `mkdir` has
 no `-p`, so it fails when the lock exists). If it does, another call is running: stop and say so (offer to remove the lock
 only when no `aoa` process for this PR is running). Remove the lock when the call ends,
-whatever the outcome; stopping to ask the user ends the call too. Overlapping calls would file duplicates or kill each other's
+whatever the outcome; stopping to ask the user ends the call too,
+and resuming after the answer takes the lock again. Overlapping calls would file duplicates or kill each other's
 environment.
 
 ```json
