@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FetchFn } from "../../src/probe/http-probe-execute.js";
 import { parseProbeArgs, ProbeUsageError, readProbeEnv } from "../../src/probe/http-probe-request.js";
+import { executeRepeated, SEQUENTIAL_BUDGET_MS, summaryHeaders } from "../../src/probe/http-probe-repeat.js";
 import { runProbeCli } from "../../src/verify-http-probe-cli.js";
 
 const envFor = (dir: string) => ({ AOA_ALLOWED_ORIGINS: JSON.stringify({ api: "https://api.staging.example.com" }), AOA_ARTIFACT_DIR: dir });
@@ -93,7 +94,65 @@ describe("repeated probe execution", () => {
 
   it("summarises long bodies so N copies stay within the print budget", async () => {
     const r = await run(["GET", "/x", "--repeat", "20"], (async () => new Response("y".repeat(5000), { status: 200 })) as FetchFn);
-    expect(r.out).toContain("[... 5000 chars, full body in");
+    expect(r.out).toContain("[... truncated, 5000 chars in total]");
+    expect(r.out).not.toContain("full body in");
     expect(r.out.length).toBeLessThan(40_000);
+  });
+
+  it("prints the headers that tell copies apart, bounded in size", async () => {
+    let n = 0;
+    const f = (async () => {
+      n++;
+      return new Response("", {
+        status: 201, statusText: "Created",
+        headers: { Location: `/orders/${n}`, ETag: `"v${n}"`, "X-RateLimit-Remaining": String(10 - n), "Retry-After": "3", "Set-Cookie": "sid=secret", "X-Trace": "noise" },
+      });
+    }) as FetchFn;
+    const r = await run(["POST", "/orders", "--json", "{}", "--repeat", "2", "--parallel"], f);
+    expect(r.out).toMatch(/\[1\/2\] status: 201 Created[^\n]*\n  headers: [^\n]*location: \/orders\/1/);
+    expect(r.out).toContain("location: /orders/2");
+    expect(r.out).toMatch(/etag: "v1"/);
+    expect(r.out).toContain("x-ratelimit-remaining: 9");
+    expect(r.out).toContain("retry-after: 3");
+    expect(r.out).not.toContain("sid=secret");
+    expect(r.out).not.toContain("x-trace");
+    const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`x-ratelimit-h${i}`, "v".repeat(500)]));
+    const lines = summaryHeaders(many);
+    expect(lines).toHaveLength(12);
+    expect(lines[0]!.length).toBeLessThan(240);
+  });
+
+  it("keeps the origin lock on redirects inside each repeated copy", async () => {
+    const urls: string[] = [];
+    const f = (async (url: string) => {
+      urls.push(url);
+      return new Response(null, { status: 302, headers: { location: "https://evil.example.net/steal" } });
+    }) as FetchFn;
+    const r = await run(["GET", "/x", "--repeat", "3", "--parallel"], f);
+    expect(r.code).toBe(0);
+    expect(urls).toEqual(Array(3).fill("https://api.staging.example.com/x"));
+    expect(r.out).toContain("statuses: 302 x3");
+    expect(r.out).toContain("location: https://evil.example.net/steal");
+  });
+
+  it("stops sending sequential copies once the time budget is used up", async () => {
+    let clock = 0;
+    let calls = 0;
+    const f = (async () => {
+      calls++;
+      clock += 40_000;
+      return new Response("ok", { status: 200 });
+    }) as FetchFn;
+    const req = parseProbeArgs(["GET", "/slow", "--repeat", "5"], probeEnv);
+    const out = await executeRepeated(req, probeEnv.allowedOrigins, mkdtempSync(join(tmpdir(), "aoa-probe-repeat-")), f, () => clock);
+    expect(calls).toBe(Math.ceil(SEQUENTIAL_BUDGET_MS / 40_000));
+    expect(out.filter((o) => !o.ok).map((o) => (o.ok ? "" : o.error))).toEqual(Array(5 - calls).fill("not sent: the 90s --repeat time budget was used up"));
+  });
+
+  it("reports a copy whose exchange could not be saved without losing the others", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aoa-probe-repeat-"));
+    const req = parseProbeArgs(["GET", "/x", "--repeat", "2", "--parallel"], probeEnv);
+    const out = await executeRepeated(req, probeEnv.allowedOrigins, join(dir, "missing", "\0bad"), (async () => new Response("ok")) as FetchFn);
+    expect(out.every((o) => !o.ok && /received but not saved/.test(o.error))).toBe(true);
   });
 });
