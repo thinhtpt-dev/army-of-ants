@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { walkIndexableFiles } from "../kb/kb-file-filter.js";
-import { sourcesMirroringRepo } from "../kb/kb-source-repo.js";
+import { sameTrailingPath, sourcesMirroringRepo, sourcesOfUnknownRepo } from "../kb/kb-source-repo.js";
 import type { KbSource } from "../types.js";
 import type { ContractTerm } from "./predict-changed-contract-terms.js";
 
@@ -49,6 +49,14 @@ export function scanConsumers(i: ConsumerScanInput): ConsumerSnippet[] {
   if (!i.terms.length || !existsSync(i.kbDir)) return [];
   const changed = new Set(i.changedFiles.map((f) => f.replace(/^\.?\/+/, "")));
   const prSources = sourcesMirroringRepo(i.sources, i.prRepo);
+  const unknownRepo = sourcesOfUnknownRepo(i.sources);
+  /**
+   * The PR's own (pre-change) files are not consumers. They live in the PR repo's mirror at
+   * the same path, or, fail-closed, anywhere in a local source of unknown repo that ends
+   * with a changed path (a checkout or a sub-folder such as docs/).
+   */
+  const isPrFile = (source: string, rel: string): boolean =>
+    (prSources.has(source) && changed.has(rel)) || (unknownRepo.has(source) && [...changed].some((c) => sameTrailingPath(rel, c)));
   const any = new RegExp(i.terms.map(termRegex).join("|"));
   const perTerm = i.terms.map((t) => ({ term: t.term, re: new RegExp(termRegex(t)), matches: [] as Match[] }));
   let scanned = 0;
@@ -59,8 +67,8 @@ export function scanConsumers(i: ConsumerScanInput): ConsumerSnippet[] {
     // Same file selection as the indexer, so the scan sees what the KB search sees.
     for (const rel of walkIndexableFiles(root, source.include).files) {
       if (++scanned > MAX_FILES_SCANNED) break;
-      // Skip the PR's own files (in its repo's mirror only); the same path in another repo is a consumer.
-      if (prSources.has(source.name) && changed.has(rel)) continue;
+      // The same path in a source of another known repo is a consumer, so it is kept.
+      if (isPrFile(source.name, rel)) continue;
       let content: string;
       try {
         content = readFileSync(join(root, rel), "utf8");

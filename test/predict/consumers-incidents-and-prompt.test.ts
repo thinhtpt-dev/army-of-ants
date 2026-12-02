@@ -78,6 +78,7 @@ describe("scanConsumers", () => {
       "backend/src/api/orders.ts": "export function getOrderTotals() { return { totalCents }; }\n",
       "web/src/api/orders.ts": "const t = await getOrderTotals();\nshow(t.totalCents);\n",
       "docs/src/api/orders.ts": "getOrderTotals example\n",
+      "partner/src/api/orders.ts": "client.getOrderTotals()\n",
     });
     const out = scanConsumers({
       kbDir,
@@ -85,12 +86,14 @@ describe("scanConsumers", () => {
         { type: "git", name: "backend", url: "https://github.com/acme/backend.git" },
         { type: "git", name: "web", url: "https://github.com/acme/web.git" },
         { type: "local", name: "docs", path: "/unused" },
+        { type: "local", name: "partner", path: "/unused", repo: "acme/partner" },
       ],
       prRepo: "acme/backend",
       changedFiles: ["src/api/orders.ts"],
       terms: [{ term: "getOrderTotals", kind: "word" }, { term: "totalCents", kind: "word" }],
     });
-    expect(out.map((s) => s.file).sort()).toEqual(["docs/src/api/orders.ts", "web/src/api/orders.ts"]);
+    // docs is a local source without repo: it may be the PR's repo, so its same-path file is skipped.
+    expect(out.map((s) => s.file).sort()).toEqual(["partner/src/api/orders.ts", "web/src/api/orders.ts"]);
   });
 
   it("skips the changed file in a local source that opts in with repo", () => {
@@ -101,6 +104,28 @@ describe("scanConsumers", () => {
       changedFiles: ["src/api/orders.ts"], terms: [{ term: "getOrderTotals", kind: "word" }],
     });
     expect(out.map((s) => s.file)).toEqual(["checkout/src/ui/cart.ts"]);
+  });
+
+  it("fails closed for a local source without repo: a checkout or a docs sub-folder of the PR repo", () => {
+    const kbDir = mkdtempSync(join(tmpdir(), "aoa-consumers-"));
+    writeFiles(kbDir, {
+      "shop/src/api/orders.ts": "getOrderTotals (pre-change copy)\n",
+      "shop/src/ui/cart.ts": "getOrderTotals()\n",
+      "contracts/api-contract.md": "getOrderTotals returns totalCents\n",
+      "web/src/checkout.ts": "getOrderTotals()\n",
+    });
+    const out = scanConsumers({
+      kbDir,
+      sources: [
+        { type: "local", name: "shop", path: "/unused" },
+        { type: "local", name: "contracts", path: "/unused" },
+        { type: "git", name: "web", url: "https://github.com/acme/web.git" },
+      ],
+      prRepo: "acme/shop",
+      changedFiles: ["src/api/orders.ts", "docs/api-contract.md"],
+      terms: [{ term: "getOrderTotals", kind: "word" }],
+    });
+    expect(out.map((s) => s.file).sort()).toEqual(["shop/src/ui/cart.ts", "web/src/checkout.ts"]);
   });
 
   it("matches identifiers on word boundaries only", () => {
@@ -170,6 +195,16 @@ describe("predict prompt", () => {
     expect(prompt).toMatch(/Set `whyHidden` on every bug/);
     expect(prompt).toContain("PARALLEL xN <METHOD> <body>");
     expect(prompt).toContain("precision matters more than recall");
+  });
+
+  it("renders KB hit headers KB-rooted so cited paths resolve", () => {
+    const p = buildPredictPrompt({
+      prSlug: "acme/shop#1", title: "t", body: "", baseRef: "main", headRef: "f", files: [], diff: "",
+      mapping: { touched: [svc], integration: [], fallback: false },
+      hits: [{ source: "web", file: "src/api/orders.ts", startLine: 2, endLine: 9, text: "x", score: 0.5 }],
+      consumers: [], incidents: [], existing: [], maxBugs: 5, kbDir: "/kb",
+    });
+    expect(p).toContain("#### web/src/api/orders.ts:2-9 (score 0.500)");
   });
 
   it("includes the consumers and past incidents sections", () => {

@@ -32,3 +32,17 @@ export function sourcesMirroringRepo(sources: KbSource[], repo: string): Set<str
   const want = repo.toLowerCase();
   return new Set(sources.filter((s) => sourceRepo(s)?.toLowerCase() === want).map((s) => s.name));
 }
+
+/**
+ * Local sources without `repo` may be a checkout of the PR's repo, or a sub-folder of it
+ * (docs). Predict fails closed for them: their files are matched to the changed files by
+ * trailing path, as if they could be the PR's own files.
+ */
+export function sourcesOfUnknownRepo(sources: KbSource[]): Set<string> {
+  return new Set(sources.filter((s) => s.type === "local" && !s.repo).map((s) => s.name));
+}
+
+/** True when `a` and `b` are equal or one ends with "/" + the other (any segment count). */
+export function sameTrailingPath(a: string, b: string): boolean {
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}

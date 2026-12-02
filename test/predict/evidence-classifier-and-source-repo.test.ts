@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -80,6 +80,42 @@ describe("evidence classification", () => {
     expect(outside("src/db/stock.ts L10")).toBe(true); // unchanged file of the PR repo's mirror
     expect(outside("bugs/issue-12.md")).toBe(true);
     expect(outside("src/routes/orders.ts:42 and specs/orders.md:3")).toBe(true);
+  });
+
+  it("never counts paths with .. as outside", () => {
+    for (const e of ["../../../etc/hosts", "web/../backend/src/db/stock.ts", "specs/../specs/orders.md:1", `${kbDir}/../x/specs/orders.md`]) {
+      expect(outside(e), e).toBe(false);
+    }
+  });
+
+  it("resolves absolute citations under the KB mirror, in its configured and resolved spellings", () => {
+    expect(outside(`${kbDir}/web/src/api/orders.ts:2`)).toBe(true); // same path as the changed file, other repo
+    expect(outside(`${kbDir}/specs/orders.md:1`)).toBe(true);
+    expect(outside(`${realpathSync(kbDir)}/specs/orders.md, line 1`)).toBe(true);
+    expect(outside(`${kbDir}/backend/src/api/orders.ts:2`)).toBe(false); // the changed file in the PR repo's mirror
+    expect(outside("/etc/hosts")).toBe(false);
+    expect(outside("~/elsewhere/specs/orders.md")).toBe(false);
+  });
+
+  it("fails closed for local sources without repo, including docs sub-folders", () => {
+    const dir = mkdtempSync(join(tmpdir(), "aoa-evidence-local-"));
+    writeFiles(dir, { "shop/src/api/orders.ts": "x", "shop/src/db/stock.ts": "x", "contracts/api-contract.md": "x", "contracts/other.md": "x", "partner/src/api/orders.ts": "x" });
+    const local = evidenceClassifier({
+      changedFiles: ["src/api/orders.ts", "docs/api-contract.md"],
+      prRepo: "acme/shop",
+      sources: [
+        { type: "local", name: "shop", path: "/unused" },
+        { type: "local", name: "contracts", path: "/unused" },
+        { type: "local", name: "partner", path: "/unused", repo: "acme/partner" },
+      ],
+      kbDir: dir,
+    });
+    expect(local("shop/src/api/orders.ts")).toBe("in-diff");
+    expect(local("contracts/api-contract.md")).toBe("in-diff");
+    expect(local("api-contract.md")).toBe("in-diff");
+    expect(local("shop/src/db/stock.ts")).toBe("outside");
+    expect(local("contracts/other.md")).toBe("outside");
+    expect(local("partner/src/api/orders.ts")).toBe("outside"); // local source of a known other repo
   });
 
   it("finds nothing outside when there is no KB mirror", () => {

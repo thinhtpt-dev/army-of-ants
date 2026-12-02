@@ -163,7 +163,7 @@ export interface ResolvedConfig extends Config {
 /** A chunk returned from KB search. */
 export interface KbHit {
   source: string;
-  /** Path relative to kbDir. */
+  /** Path relative to its source's mirror folder (`<kbDir>/<source>/<file>`). */
   file: string;
   startLine: number;
   endLine: number;
