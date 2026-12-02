@@ -5,8 +5,8 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { changedFileMatcher } from "../changed-file-path-match.js";
 import { walkIndexableFiles } from "../kb/kb-file-filter.js";
+import { sourcesMirroringRepo } from "../kb/kb-source-repo.js";
 import type { KbSource } from "../types.js";
 import type { ContractTerm } from "./predict-changed-contract-terms.js";
 
@@ -24,6 +24,9 @@ export interface ConsumerSnippet {
 export interface ConsumerScanInput {
   kbDir: string;
   sources: KbSource[];
+  /** owner/name of the PR's repo: only sources mirroring it hold the changed files. */
+  prRepo: string;
+  /** The PR's changed files, relative to its repo root. */
   changedFiles: string[];
   terms: ContractTerm[];
 }
@@ -44,7 +47,8 @@ interface Match { file: string; lines: string[]; line: number; term: string }
 /** Scans non-issue KB sources; issue sources feed the past-incidents section instead. */
 export function scanConsumers(i: ConsumerScanInput): ConsumerSnippet[] {
   if (!i.terms.length || !existsSync(i.kbDir)) return [];
-  const isChanged = changedFileMatcher(i.changedFiles);
+  const changed = new Set(i.changedFiles.map((f) => f.replace(/^\.?\/+/, "")));
+  const prSources = sourcesMirroringRepo(i.sources, i.prRepo);
   const any = new RegExp(i.terms.map(termRegex).join("|"));
   const perTerm = i.terms.map((t) => ({ term: t.term, re: new RegExp(termRegex(t)), matches: [] as Match[] }));
   let scanned = 0;
@@ -55,7 +59,8 @@ export function scanConsumers(i: ConsumerScanInput): ConsumerSnippet[] {
     // Same file selection as the indexer, so the scan sees what the KB search sees.
     for (const rel of walkIndexableFiles(root, source.include).files) {
       if (++scanned > MAX_FILES_SCANNED) break;
-      if (isChanged(rel)) continue;
+      // Skip the PR's own files (in its repo's mirror only); the same path in another repo is a consumer.
+      if (prSources.has(source.name) && changed.has(rel)) continue;
       let content: string;
       try {
         content = readFileSync(join(root, rel), "utf8");

@@ -58,9 +58,9 @@ export function staleTypeLabels(labels: string[], type: PredictedBug["type"]): s
 }
 
 /** Consumer scan of the KB mirror; a failure only costs this prompt section. */
-function findConsumers(cfg: ResolvedConfig, files: string[], diff: string): ConsumerSnippet[] {
+function findConsumers(cfg: ResolvedConfig, prRepo: string, files: string[], diff: string): ConsumerSnippet[] {
   try {
-    return scanConsumers({ kbDir: cfg.kbDir, sources: cfg.kb.sources, changedFiles: files, terms: contractTermsFromDiff(diff) });
+    return scanConsumers({ kbDir: cfg.kbDir, sources: cfg.kb.sources, prRepo, changedFiles: files, terms: contractTermsFromDiff(diff) });
   } catch (e) {
     log(`[aoa] consumer scan failed, continuing without it: ${(e as Error).message}`);
     return [];
@@ -88,7 +88,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   const issueSources = issueSourceNames(cfg.kb.sources);
   const hits = allHits.filter((h) => !issueSources.has(h.source));
   const incidents = await gatherPastIncidents(queries, allHits, issueSources, cfg.predict.topK, search, log);
-  const consumers = findConsumers(cfg, files, rawDiff);
+  const consumers = findConsumers(cfg, repoSlug(ref), files, rawDiff);
   log(`[aoa] KB: ${queries.length} queries -> ${hits.length} hits, ${incidents.length} past incidents, ${consumers.length} consumer snippets`);
 
   // Already-filed issues go into the prompt so the model links repeats instead of re-wording them.
@@ -111,7 +111,12 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     unregister();
   }
   // Hiddenness first: it orders needs-context bugs ahead, so the maxBugs cap keeps them.
-  const bugs = sanitizeBugs(applyHiddennessPolicy(prediction.bugs, files, cfg.predict.maxObvious, log), cfg.services, cfg.predict.maxBugs);
+  const bugs = sanitizeBugs(applyHiddennessPolicy(
+    prediction.bugs,
+    { changedFiles: files, prRepo: repoSlug(ref), sources: cfg.kb.sources, kbDir: hasKb ? cfg.kbDir : undefined },
+    cfg.predict.maxObvious,
+    log,
+  ), cfg.services, cfg.predict.maxBugs);
 
   if (o.dryRun) {
     process.stdout.write(formatBugsText(bugs));

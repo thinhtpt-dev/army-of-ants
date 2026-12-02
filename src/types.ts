@@ -49,10 +49,8 @@ export const PredictedBugSchema = z.object({
 });
 export type PredictedBug = z.infer<typeof PredictedBugSchema>;
 
-export const PredictionSchema = z.object({
-  bugs: z.array(PredictedBugSchema).max(8),
-});
-export type Prediction = z.infer<typeof PredictionSchema>;
+/** whyHidden is rendered into the issue body as is, so model output is bounded. */
+export const MAX_WHY_HIDDEN_CHARS = 1_000;
 
 /**
  * Stricter schema for what the predictor model returns: new predictions must classify
@@ -60,7 +58,7 @@ export type Prediction = z.infer<typeof PredictionSchema>;
  */
 export const ModelPredictedBugSchema = PredictedBugSchema.extend({
   hiddenness: z.enum(HIDDENNESS),
-  whyHidden: z.string().min(1),
+  whyHidden: z.string().min(1).max(MAX_WHY_HIDDEN_CHARS),
 });
 export const ModelPredictionSchema = z.object({
   bugs: z.array(ModelPredictedBugSchema).max(8),
@@ -89,7 +87,14 @@ export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 
 /** ---- Config (army-of-ants.yml) ---- */
 export const KbSourceSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("local"), name: z.string(), path: z.string(), include: z.array(z.string()).optional() }),
+  z.object({
+    type: z.literal("local"),
+    name: z.string(),
+    path: z.string(),
+    include: z.array(z.string()).optional(),
+    /** owner/name of the GitHub repo this folder is a checkout of (its root), if any. */
+    repo: z.string().optional(),
+  }),
   z.object({
     type: z.literal("git"),
     name: z.string(),
@@ -99,6 +104,8 @@ export const KbSourceSchema = z.discriminatedUnion("type", [
     }),
     ref: z.string().optional(),
     include: z.array(z.string()).optional(),
+    /** owner/name of the GitHub repo this clones; derived from `url` when unset. */
+    repo: z.string().optional(),
   }),
   z.object({
     type: z.literal("issues"),

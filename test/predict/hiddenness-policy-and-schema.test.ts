@@ -1,31 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
-import { changedFileMatcher, evidencePath } from "../../src/changed-file-path-match.js";
 import { parseBugIssueBody, planIssueUpserts, renderBugIssueBody } from "../../src/github/bug-issue-body.js";
 import { toCliJsonSchema } from "../../src/llm/claude-runner.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { EvidenceContext } from "../../src/predict-evidence-classifier.js";
 import { applyHiddennessPolicy } from "../../src/predict-hiddenness-policy.js";
-import { ConfigSchema, ModelPredictionSchema, PredictedBugSchema } from "../../src/types.js";
+import { ConfigSchema, MAX_WHY_HIDDEN_CHARS, ModelPredictionSchema, PredictedBugSchema } from "../../src/types.js";
 import { sampleBug } from "../github/sample-bug-fixture.js";
+import { writeFiles } from "../kb/kb-test-helpers.js";
 
-const changed = ["services/orders/create.ts", "package.json"];
-
-describe("evidence paths vs changed files", () => {
-  it("strips line suffixes, quotes and anchors", () => {
-    expect(evidencePath("`services/orders/create.ts:42`")).toBe("services/orders/create.ts");
-    expect(evidencePath("./a/b.ts:10-20")).toBe("a/b.ts");
-    expect(evidencePath("a/b.md#L5-L9")).toBe("a/b.md");
-    expect(evidencePath("a/b.ts (line 3)")).toBe("a/b.ts");
-  });
-
-  it("matches the same file under another root, but not a bare common name", () => {
-    const inDiff = changedFileMatcher(changed);
-    expect(inDiff("services/orders/create.ts")).toBe(true);
-    expect(inDiff("shop/services/orders/create.ts")).toBe(true);
-    expect(inDiff("orders/create.ts")).toBe(true);
-    expect(inDiff("package.json")).toBe(true);
-    expect(inDiff("payments/package.json")).toBe(false);
-    expect(inDiff("web/src/api/orders-client.ts")).toBe(false);
-  });
-});
+const kbDir = mkdtempSync(join(tmpdir(), "aoa-hidden-kb-"));
+writeFiles(kbDir, { "shop/services/orders/create.ts": "x", "shop-web/src/cart.ts": "x", "specs/api.md": "x" });
+const ctx: EvidenceContext = {
+  changedFiles: ["services/orders/create.ts", "package.json"],
+  prRepo: "acme/shop",
+  sources: [
+    { type: "git", name: "shop", url: "https://github.com/acme/shop.git" },
+    { type: "git", name: "shop-web", url: "https://github.com/acme/shop-web.git" },
+    { type: "local", name: "specs", path: "/unused" },
+  ],
+  kbDir,
+};
 
 describe("applyHiddennessPolicy", () => {
   const hidden = (title: string, evidence: string[]) => sampleBug({ title, hiddenness: "needs-context", whyHidden: "consumer is elsewhere", evidence });
@@ -35,7 +31,7 @@ describe("applyHiddennessPolicy", () => {
     const warn = vi.fn();
     const out = applyHiddennessPolicy(
       [obvious("Obvious one here"), hidden("Hidden one here", ["services/orders/create.ts:3", "shop-web/src/cart.ts:88"]), obvious("Obvious two here"), obvious("Obvious three here")],
-      changed, 2, warn,
+      ctx, 2, warn,
     );
     expect(out.map((b) => b.title)).toEqual(["Hidden one here", "Obvious one here", "Obvious two here"]);
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropping diff-visible bug "Obvious three here": predict.maxObvious is 2/));
@@ -43,15 +39,15 @@ describe("applyHiddennessPolicy", () => {
 
   it("downgrades needs-context bugs that cite only changed files", () => {
     const warn = vi.fn();
-    const out = applyHiddennessPolicy([hidden("Claims hidden only", ["services/orders/create.ts:42", "`./services/orders/create.ts:50`"])], changed, 0, warn);
+    const out = applyHiddennessPolicy([hidden("Claims hidden only", ["services/orders/create.ts:42", "`./services/orders/create.ts:50`", "shop/services/orders/create.ts:1", "the diff"])], ctx, 0, warn);
     expect(out).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/claims needs-context but cites only changed files/));
-    const kept = applyHiddennessPolicy([hidden("Claims hidden only", ["services/orders/create.ts:42"])], changed, 1, () => undefined);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/claims needs-context but cites nothing that resolves outside the changed files/));
+    const kept = applyHiddennessPolicy([hidden("Claims hidden only", ["services/orders/create.ts:42"])], ctx, 1, () => undefined);
     expect(kept[0]!.hiddenness).toBe("diff-visible");
   });
 
   it("treats unclassified bugs as diff-visible and keeps existingIssue links for re-predict dedupe", () => {
-    const out = applyHiddennessPolicy([sampleBug({ existingIssue: 7 }), hidden("Hidden linked one", ["docs/api.md:4"])].map((b, i) => (i === 1 ? { ...b, existingIssue: 9 } : b)), changed, 2, () => undefined);
+    const out = applyHiddennessPolicy([sampleBug({ existingIssue: 7 }), hidden("Hidden linked one", ["specs/api.md:4"])].map((b, i) => (i === 1 ? { ...b, existingIssue: 9 } : b)), ctx, 2, () => undefined);
     expect(out.map((b) => [b.hiddenness, b.existingIssue])).toEqual([["needs-context", 9], ["diff-visible", 7]]);
     const plans = planIssueUpserts(12, out, [{ number: 7, fp: "aaaaaaaaaaaa" }, { number: 9, fp: "bbbbbbbbbbbb" }], () => undefined);
     expect(plans.map((p) => p.existing)).toEqual([9, 7]);
@@ -69,6 +65,7 @@ describe("hiddenness schema", () => {
     expect(ModelPredictionSchema.safeParse({ bugs: [sampleBug()] }).success).toBe(false);
     expect(ModelPredictionSchema.safeParse({ bugs: [sampleBug({ hiddenness: "needs-context", whyHidden: "x" })] }).success).toBe(true);
     expect(ModelPredictionSchema.safeParse({ bugs: [sampleBug({ hiddenness: "needs-context", whyHidden: "" })] }).success).toBe(false);
+    expect(ModelPredictionSchema.safeParse({ bugs: [sampleBug({ hiddenness: "needs-context", whyHidden: "w".repeat(MAX_WHY_HIDDEN_CHARS + 1) })] }).success).toBe(false);
     const json = JSON.parse(toCliJsonSchema(ModelPredictionSchema)) as { properties: { bugs: { items: { required: string[]; properties: Record<string, { enum?: string[] }> } } } };
     const item = json.properties.bugs.items;
     expect(item.required).toEqual(expect.arrayContaining(["hiddenness", "whyHidden"]));

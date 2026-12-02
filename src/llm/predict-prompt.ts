@@ -91,7 +91,7 @@ Classify each bug with \`type\`:
 Rules:
 - Every bug must be grounded in this diff. Cite evidence as \`path/to/file.ext:LINE\` from the diff (new-file line numbers) or a KB file path relative to the KB mirror, with a line when you have one. No generic advice, no style nits, no "consider adding tests", no speculation you cannot tie to a line.
 - Set \`hiddenness\` on every bug:
-  - "needs-context": seeing the bug requires something outside the diff. \`evidence\` MUST include at least one location outside the PR's changed files (a consumer, spec, seed/config file, past incident or other service). A "needs-context" bug that cites only changed files is downgraded to "diff-visible".
+  - "needs-context": seeing the bug requires something outside the diff. \`evidence\` MUST include at least one file outside the PR's changed files (a consumer, spec, seed/config file, past incident or other service), cited as its path relative to the KB mirror with a line, e.g. \`<source>/src/api/orders.ts:12\`, one path per entry. Only citations that resolve to a real KB file count; free text does not. A "needs-context" bug without one is downgraded to "diff-visible".
   - "diff-visible": a reviewer reading only the diff could spot it. Only a few of these are kept, so report one only when it is severe.
 - Set \`whyHidden\` on every bug: one or two sentences on why a reviewer reading only the diff would miss it (for "diff-visible", say what makes it easy to overlook, or "visible in the diff").
 - \`service\` must be one of: ${serviceNames}.

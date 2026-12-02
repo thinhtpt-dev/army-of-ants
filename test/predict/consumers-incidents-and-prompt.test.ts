@@ -61,7 +61,7 @@ describe("scanConsumers", () => {
   }
 
   it("returns ±4-line snippets from files outside the PR, labelled with matched terms", () => {
-    const out = scanConsumers({ kbDir: kb(), sources, changedFiles: ["services/orders/create.ts"], terms: contractTermsFromDiff(diff) });
+    const out = scanConsumers({ kbDir: kb(), sources, prRepo: "acme/shop", changedFiles: ["services/orders/create.ts"], terms: contractTermsFromDiff(diff) });
     const files = out.map((s) => s.file);
     expect(files).toEqual(expect.arrayContaining(["shop/web/src/cart.ts", "shop/web/src/api.ts", "specs/orders.md"]));
     expect(files).not.toContain("shop/services/orders/create.ts");
@@ -72,18 +72,49 @@ describe("scanConsumers", () => {
     expect(cart.terms).toContain("totalCents");
   });
 
+  it("keeps files in another repo's source that share a path with a changed file", () => {
+    const kbDir = mkdtempSync(join(tmpdir(), "aoa-consumers-"));
+    writeFiles(kbDir, {
+      "backend/src/api/orders.ts": "export function getOrderTotals() { return { totalCents }; }\n",
+      "web/src/api/orders.ts": "const t = await getOrderTotals();\nshow(t.totalCents);\n",
+      "docs/src/api/orders.ts": "getOrderTotals example\n",
+    });
+    const out = scanConsumers({
+      kbDir,
+      sources: [
+        { type: "git", name: "backend", url: "https://github.com/acme/backend.git" },
+        { type: "git", name: "web", url: "https://github.com/acme/web.git" },
+        { type: "local", name: "docs", path: "/unused" },
+      ],
+      prRepo: "acme/backend",
+      changedFiles: ["src/api/orders.ts"],
+      terms: [{ term: "getOrderTotals", kind: "word" }, { term: "totalCents", kind: "word" }],
+    });
+    expect(out.map((s) => s.file).sort()).toEqual(["docs/src/api/orders.ts", "web/src/api/orders.ts"]);
+  });
+
+  it("skips the changed file in a local source that opts in with repo", () => {
+    const kbDir = mkdtempSync(join(tmpdir(), "aoa-consumers-"));
+    writeFiles(kbDir, { "checkout/src/api/orders.ts": "getOrderTotals\n", "checkout/src/ui/cart.ts": "getOrderTotals\n" });
+    const out = scanConsumers({
+      kbDir, sources: [{ type: "local", name: "checkout", path: "/unused", repo: "acme/backend" }], prRepo: "acme/backend",
+      changedFiles: ["src/api/orders.ts"], terms: [{ term: "getOrderTotals", kind: "word" }],
+    });
+    expect(out.map((s) => s.file)).toEqual(["checkout/src/ui/cart.ts"]);
+  });
+
   it("matches identifiers on word boundaries only", () => {
-    const out = scanConsumers({ kbDir: kb(), sources, changedFiles: [], terms: [{ term: "totalCents", kind: "word" }] });
+    const out = scanConsumers({ kbDir: kb(), sources, prRepo: "acme/shop", changedFiles: [], terms: [{ term: "totalCents", kind: "word" }] });
     expect(out.map((s) => s.file)).not.toContain("shop/web/src/api.ts"); // only subtotalCents there
   });
 
   it("caps snippet count and total size", () => {
     const kbDir = mkdtempSync(join(tmpdir(), "aoa-consumers-"));
     writeFiles(kbDir, Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`specs/f${n}.md`, `${"x".repeat(250)}\nuses totalCents\n${"y".repeat(250)}\n`])));
-    const out = scanConsumers({ kbDir, sources, changedFiles: [], terms: [{ term: "totalCents", kind: "word" }] });
+    const out = scanConsumers({ kbDir, sources, prRepo: "acme/shop", changedFiles: [], terms: [{ term: "totalCents", kind: "word" }] });
     expect(out.length).toBeLessThanOrEqual(MAX_CONSUMER_SNIPPETS);
     expect(out.reduce((n, s) => n + s.text.length, 0)).toBeLessThanOrEqual(MAX_CONSUMER_CHARS);
-    expect(scanConsumers({ kbDir: join(kbDir, "missing"), sources, changedFiles: [], terms: [{ term: "x", kind: "word" }] })).toEqual([]);
+    expect(scanConsumers({ kbDir: join(kbDir, "missing"), sources, prRepo: "acme/shop", changedFiles: [], terms: [{ term: "x", kind: "word" }] })).toEqual([]);
   });
 });
 
