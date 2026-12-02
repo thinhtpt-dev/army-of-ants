@@ -8,6 +8,12 @@ import { deployedUrlProblem, gitUrlCredentialProblem } from "./url-credential-ch
 /** Bug categories the predictor is allowed to emit. */
 export const BUG_TYPES = ["ui-ux", "performance", "gap", "edge-case"] as const;
 export const SEVERITIES = ["low", "medium", "high", "critical"] as const;
+/**
+ * Whether a reviewer reading only the diff could spot the bug ("diff-visible"), or it
+ * needs code, data or history outside the diff to see ("needs-context").
+ */
+export const HIDDENNESS = ["diff-visible", "needs-context"] as const;
+export type Hiddenness = (typeof HIDDENNESS)[number];
 
 /** One executable reproduction step the verifier agent can run against a deployed env. */
 export const ReproStepSchema = z.object({
@@ -36,13 +42,27 @@ export const PredictedBugSchema = z.object({
   expected: z.string(),
   /** Set when this bug is the same as an already-filed issue for this PR (re-predict dedupe). */
   existingIssue: z.number().int().positive().optional(),
+  /** Optional so issue bodies filed before this field existed still parse. */
+  hiddenness: z.enum(HIDDENNESS).optional(),
+  /** Why a reviewer reading only the diff would miss this bug. */
+  whyHidden: z.string().optional(),
 });
 export type PredictedBug = z.infer<typeof PredictedBugSchema>;
 
-export const PredictionSchema = z.object({
-  bugs: z.array(PredictedBugSchema).max(8),
+/** whyHidden is rendered into the issue body as is, so model output is bounded. */
+export const MAX_WHY_HIDDEN_CHARS = 1_000;
+
+/**
+ * Stricter schema for what the predictor model returns: new predictions must classify
+ * every bug. Its output is assignable to PredictedBug, so the rest of predict is unchanged.
+ */
+export const ModelPredictedBugSchema = PredictedBugSchema.extend({
+  hiddenness: z.enum(HIDDENNESS),
+  whyHidden: z.string().min(1).max(MAX_WHY_HIDDEN_CHARS),
 });
-export type Prediction = z.infer<typeof PredictionSchema>;
+export const ModelPredictionSchema = z.object({
+  bugs: z.array(ModelPredictedBugSchema).max(8),
+});
 
 export const VERDICTS = ["reproduced", "not-reproduced", "inconclusive"] as const;
 export const VerificationSchema = z.object({
@@ -67,7 +87,14 @@ export type VerifierOutput = z.infer<typeof VerifierOutputSchema>;
 
 /** ---- Config (army-of-ants.yml) ---- */
 export const KbSourceSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("local"), name: z.string(), path: z.string(), include: z.array(z.string()).optional() }),
+  z.object({
+    type: z.literal("local"),
+    name: z.string(),
+    path: z.string(),
+    include: z.array(z.string()).optional(),
+    /** owner/name of the GitHub repo this folder is a checkout of (its root), if any. */
+    repo: z.string().optional(),
+  }),
   z.object({
     type: z.literal("git"),
     name: z.string(),
@@ -77,6 +104,8 @@ export const KbSourceSchema = z.discriminatedUnion("type", [
     }),
     ref: z.string().optional(),
     include: z.array(z.string()).optional(),
+    /** owner/name of the GitHub repo this clones; derived from `url` when unset. */
+    repo: z.string().optional(),
   }),
   z.object({
     type: z.literal("issues"),
@@ -110,8 +139,13 @@ export const ConfigSchema = z.object({
   services: z.array(ServiceSchema).min(1),
   kb: z.object({ sources: z.array(KbSourceSchema).default([]) }).default({ sources: [] }),
   predict: z
-    .object({ maxBugs: z.number().int().min(1).max(8).default(8), topK: z.number().int().positive().default(12) })
-    .default({ maxBugs: 8, topK: 12 }),
+    .object({
+      maxBugs: z.number().int().min(1).max(8).default(8),
+      topK: z.number().int().positive().default(12),
+      /** Most "diff-visible" bugs kept per run; a code-review agent already covers those. */
+      maxObvious: z.number().int().min(0).max(8).default(2),
+    })
+    .default({ maxBugs: 8, topK: 12, maxObvious: 2 }),
   claude: z
     .object({ bin: z.string().default("claude"), model: z.string().optional(), timeoutMs: z.number().int().default(600_000) })
     .default({ bin: "claude", timeoutMs: 600_000 }),
@@ -129,7 +163,7 @@ export interface ResolvedConfig extends Config {
 /** A chunk returned from KB search. */
 export interface KbHit {
   source: string;
-  /** Path relative to kbDir. */
+  /** Path relative to kbDir, starting with the source name (`<source>/<path in source>`). */
   file: string;
   startLine: number;
   endLine: number;

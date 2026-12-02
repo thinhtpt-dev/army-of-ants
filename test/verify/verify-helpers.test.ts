@@ -106,6 +106,8 @@ describe("verify prompt + MCP config", () => {
     expect(p).toContain("node /opt/aoa/dist/verify-http-probe-cli.js <METHOD> <path-or-absolute-url>");
     expect(p).toContain(`node /opt/aoa/dist/verify-http-probe-cli.js POST /api/orders --service orders --header "Accept: application/json" --json '{"qty":0}'`);
     expect(p).toMatch(/"reproduced": you actually OBSERVED/);
+    expect(p).toContain("[--repeat N] [--parallel]");
+    expect(p).toMatch(/`PARALLEL xN <METHOD> <body>` is a concurrency test: run it as ONE command with `--repeat N --parallel`/);
     expect(p).not.toMatch(/curl/);
     expect(p).not.toMatch(/artifacts:/);
   });

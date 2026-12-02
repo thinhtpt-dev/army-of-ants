@@ -1,5 +1,6 @@
 /** Builds the verification prompt for one predicted bug. */
 import type { PredictedBug, Service } from "../types.js";
+import { SEQUENTIAL_BUDGET_MS } from "../probe/http-probe-repeat.js";
 import { probeInvocation } from "./verify-sandbox.js";
 
 export interface VerifyPromptInput {
@@ -28,12 +29,15 @@ ${JSON.stringify(i.bug, null, 2)}
 
 ## Tools (nothing else is available; other commands are denied)
 - kind "http": run the HTTP probe in Bash, exactly in this form, one request per command (no pipes, redirects, \`;\`, \`&&\` or \`$(...)\`):
-  \`${probe} <METHOD> <path-or-absolute-url> [--service <name>] [--header "Name: value"]... [--json '<inline JSON>']\`
+  \`${probe} <METHOD> <path-or-absolute-url> [--service <name>] [--header "Name: value"]... [--json '<inline JSON>'] [--repeat N] [--parallel]\`
   Relative paths resolve against the service's deployedUrl (default: ${first}). Only the deployed services above are reachable.
   Examples:
   \`${probe} GET /api/orders/1 --service ${first}\`
   \`${probe} POST /api/orders --service ${first} --header "Accept: application/json" --json '{"qty":0}'\`
   It prints status, headers and body (body truncated at 20KB) and saves the full exchange automatically.
+  \`--repeat N\` (1-20) sends N copies of the same request one after another; add \`--parallel\` to send them at the same time. Each copy's status, key headers (Location, ETag, Age, Cache-Control, Retry-After, X-RateLimit-*, Content-Type and similar) and a body summary are printed with a status tally, and every exchange is saved. Output is capped at about 20K characters (the statuses line always covers every copy). No new sequential copy starts after ${SEQUENTIAL_BUDGET_MS / 1000}s (each request may take up to 30s), so prefer small N against slow endpoints; unsent copies are listed as "not sent".
+  - A step whose action reads \`PARALLEL xN <METHOD> <body>\` is a concurrency test: run it as ONE command with \`--repeat N --parallel\` (separate commands are not concurrent), e.g. \`${probe} POST /api/orders --service ${first} --json '{"qty":1}' --repeat 10 --parallel\`. Judge from the tally and the bodies (e.g. more successes than allowed).
+  - Use \`--repeat N\` without \`--parallel\` for retry, idempotency or rate-limit steps that resend one request. For time or cache steps, run each step as its own command in order and compare the responses.
 - kind "browser": use the Playwright MCP tools (mcp__playwright__*) to open <deployedUrl> + step.target, perform the actions, and take a screenshot of the relevant state. Only the deployed origins load.
 
 Evidence is captured automatically (probe exchanges and Playwright output); you do not save or list files. Never include passwords, tokens, cookies or Authorization headers in observations.

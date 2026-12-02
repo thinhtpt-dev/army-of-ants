@@ -20,12 +20,18 @@ export interface ProbeRequest {
   headers: Record<string, string>;
   /** Raw JSON text, already validated with JSON.parse. */
   jsonBody?: string;
+  /** Copies of the request to send (1-MAX_PROBE_REPEAT). */
+  repeat: number;
+  /** Send the copies concurrently instead of one after another. */
+  parallel: boolean;
 }
+
+export const MAX_PROBE_REPEAT = 20;
 
 export class ProbeUsageError extends Error {}
 
 export const PROBE_USAGE =
-  "usage: node <probe> <METHOD> <path-or-absolute-url> [--service <name>] [--header \"K: V\"]... [--json '<inline JSON>']";
+  "usage: node <probe> <METHOD> <path-or-absolute-url> [--service <name>] [--header \"K: V\"]... [--json '<inline JSON>'] [--repeat N] [--parallel]";
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -97,9 +103,15 @@ export function parseProbeArgs(argv: string[], env: ProbeEnv): ProbeRequest {
 
   let service: string | undefined;
   let jsonBody: string | undefined;
+  let repeat = 1;
+  let parallel = false;
   const headers: Record<string, string> = {};
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]!;
+    if (flag === "--parallel") {
+      parallel = true;
+      continue;
+    }
     const value = rest[i + 1];
     if (value === undefined) throw new ProbeUsageError(`missing value for ${flag}\n${PROBE_USAGE}`);
     i++;
@@ -116,9 +128,13 @@ export function parseProbeArgs(argv: string[], env: ProbeEnv): ProbeRequest {
         throw new ProbeUsageError("--json value is not valid JSON");
       }
       jsonBody = value;
+    } else if (flag === "--repeat") {
+      repeat = /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!(repeat >= 1 && repeat <= MAX_PROBE_REPEAT)) throw new ProbeUsageError(`--repeat must be an integer from 1 to ${MAX_PROBE_REPEAT}, got ${value}`);
     } else throw new ProbeUsageError(`unknown option ${flag}\n${PROBE_USAGE}`);
   }
   if (jsonBody !== undefined && (method === "GET" || method === "HEAD")) throw new ProbeUsageError(`${method} requests cannot carry a body`);
+  if (parallel && repeat < 2) throw new ProbeUsageError("--parallel needs --repeat N with N >= 2");
   if (jsonBody !== undefined && !Object.keys(headers).some((h) => h.toLowerCase() === "content-type")) headers["Content-Type"] = "application/json";
-  return { method, url: resolveTarget(target, service, env), headers, jsonBody };
+  return { method, url: resolveTarget(target, service, env), headers, jsonBody, repeat, parallel };
 }
