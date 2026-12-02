@@ -55,7 +55,13 @@ claude:
   bin: claude
   # model: claude-sonnet-5-5
   timeoutMs: 600000
+# issues:
+#   repo: my-org/bugs  # optional central issues repo (default: each PR's own repo)
 ```
+
+### Central issues repo
+
+By default each predicted-bug issue is filed in the PR's own repo. Set `issues.repo: owner/name` to file every predicted-bug issue in one repo instead, for example when PRs come from several repos. Issue listing, create, edit, close, labels and verdict comments then go to that repo, and aoa creates its labels there. PR data, service mapping and the PR summary comment stay on the PR's repo. Each issue's hidden marker names the PR's repo and number (`<!-- aoa:bug repo=owner/name pr=N fp=… -->`), so PRs with the same number in different repos never share issues. Across repos, the issue names the PR as `owner/repo#N` and the PR summary lists issues as `owner/issues-repo#n`. Issues filed before this marker existed carry no repo; they are still matched when the issues live in the PR's own repo. An `issues`-type KB source (past incidents) can point at the central repo too.
 
 ## Commands
 
@@ -82,7 +88,7 @@ Every predicted bug carries `hiddenness` and `whyHidden`. Both are required in t
 
 The prompt requires each bug to cite a diff line or KB file and carry executable repro steps. For concurrency, an http step's `action` may read `PARALLEL xN <METHOD> <body>` (N identical requests at once); for time or cache bugs, the steps form a sequence with the observation in the later step. The schema only checks that evidence and repro steps are present. It then:
 
-- creates one issue per bug in the PR's repo, labelled `bug-first`, `predicted` and `type:<ui-ux|performance|gap|edge-case>`. The issue body holds the full bug as JSON for `verify`;
+- creates one issue per bug in the PR's repo (or `issues.repo`, see [Central issues repo](#central-issues-repo)), labelled `bug-first`, `predicted` and `type:<ui-ux|performance|gap|edge-case>`. The issue body holds the full bug as JSON for `verify`;
 - posts or updates one summary comment on the PR. Only a marker comment whose author login equals aoa's own login exactly is ever edited. That login comes from `AOA_GITHUB_LOGIN` if set, else `gh api user`. App tokens (the Actions `GITHUB_TOKEN` or a custom GitHub App), which `gh api user` refuses, must set `AOA_GITHUB_LOGIN` to their exact login (e.g. `github-actions[bot]` or `my-app[bot]`); otherwise predict and verify stop before their first GitHub write (predict also before the model run). Earlier builds assumed `github-actions[bot]` inside Actions; such workflows now need `AOA_GITHUB_LOGIN: github-actions[bot]`.
 
 Re-running is safe: all `bug-first` issues are paged through (no fixed cap), and those already filed for the PR are passed to the model, which links repeats to them, so they are updated rather than duplicated. If a repeat's type changed, its old `type:*` label is replaced; `type:*` labels that are not aoa bug types are left alone. If the model links two bugs to the same issue, the second is dropped with a warning. Run at most one predict per PR at a time (e.g. a CI concurrency group); concurrent runs can file duplicates. A verdict already recorded is kept. `--dry-run` prints the bugs without writing to GitHub.
