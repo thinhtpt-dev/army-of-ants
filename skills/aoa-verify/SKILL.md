@@ -3,8 +3,9 @@ name: aoa-verify
 description: "Verify a merged PR's predicted bugs with aoa verify: triage what is queued, make sure the target environment runs the merged code (start local dev when configured), run the sandboxed verifier, report each verdict with its evidence, and stop anything it started. Not for filing predictions (aoa-predict) or setup (aoa-setup)."
 when_to_use: "Invoke after a PR with aoa-predicted issues is merged and deployed (or running locally), e.g. 'verify the predicted bugs of PR 42'."
 argument-hint: "<PR url | owner/repo#n> [--dry-run]"
+compatibility: "macOS and Linux: bash, ps, pgrep, lsof, curl, git, gh"
 metadata:
-  version: "1.2.1"
+  version: "1.3.0"
 ---
 
 # aoa-verify
@@ -34,12 +35,13 @@ CLI's `--allow-unmerged` is the user's own call.
 
 ## 0. Lock
 
-One environment and one checkout serve the whole repo, so take the repo's verify lock:
-`mkdir -p .aoa && mkdir .aoa/verify.lock` (the second `mkdir` has no `-p`, so it fails
-when the lock exists). If it exists, another verify is running: stop and say so (offer to
-remove it only when no `aoa verify` and no process from `.aoa/run/env.pid` is running).
-Remove the lock at the end, whatever the outcome, including when you stop to ask; when
-the user's answer resumes the work, take it again.
+One environment and its ports serve every checkout of the repo, worktrees included, so
+take the repo's verify lock in git's shared directory:
+`mkdir "$(git rev-parse --git-common-dir)/aoa-verify.lock"` (no `-p`, so it fails when the
+lock exists). If it exists, another verify is running: stop and say so (offer to remove
+it only when no `aoa verify` and no started environment is running). Remove the lock at
+the end, whatever the outcome, including when you stop to ask; when the user's answer
+resumes the work, take it again.
 
 ## 1. Triage gate
 
@@ -75,24 +77,31 @@ gets any HTTP status.
      overwritten by a committed one), stop and ask.
   3. Check the binary `start` uses is on PATH (`command -v pnpm` for `pnpm dev`); `start`
      runs with the user's PATH, unlike the absolute `aoa` command.
-  4. Start it in its own process group, with a log, from bash (the tool shell may be
-     zsh). The quoted heredoc keeps any quotes or `&&` in `start` intact:
+  4. Start it with this skill's `scripts/aoa-env.sh` (run from the repo root; it puts
+     `start` in its own process group, logs to `.aoa/run/env.log`, and records every
+     process it starts by pid and start time). The quoted heredoc keeps any quotes or `&&`
+     in `start` intact:
 
      ```bash
      mkdir -p .aoa/run && { [ -f .aoa/.gitignore ] || echo '*' > .aoa/.gitignore; }
      cat > .aoa/run/start.sh <<'AOA_START'
      <start>
      AOA_START
-     bash -c 'set -m; nohup bash .aoa/run/start.sh < /dev/null > .aoa/run/env.log 2>&1 & echo $! > .aoa/run/env.pid'
-     ps -o pid,pgid -p "$(cat .aoa/run/env.pid)"   # pid and pgid must match
+     bash <skill dir>/scripts/aoa-env.sh start
      ```
 
+     If it says `env.pid` exists, an earlier run left an environment: do section 4 first.
   5. Wait for each `deployedUrl` with curl's own retry, not a sleep loop:
-     `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`.
-     Every URL was down before the start and the lock keeps other verifies out, so what
-     answers now is the merged code (Turborepo tasks and containers listen from other
-     process groups, so do not compare groups). If a URL never answers, show the tail of
-     `.aoa/run/env.log`, do section 4 (stop), and report the environment as the blocker.
+     `curl -s -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-connrefused --retry-max-time 90 <url>`,
+     then run `aoa-env.sh check`. It fails when the started process died or its log
+     reports a port conflict, which means something else (an old server, a container that
+     restarted on its own) is answering. Every URL was down before the start, so a passing
+     check means the merged code answers; do not compare process groups, since Turborepo
+     tasks and containers listen from their own. If a URL never answers or the check
+     fails, show the tail of `.aoa/run/env.log`, do section 4 (stop), and report the
+     environment as the blocker. A `start` that exits by design (a detached
+     `docker compose up -d`) fails the check: confirm with the user that its containers
+     run the merged code.
 - **All URLs down, no `start`**: report that the deployment is down.
 
 ## 3. Verify
@@ -107,13 +116,11 @@ cause is fixed. Never retry in a loop: a retry re-runs state-changing repro step
 
 ## 4. Stop what you started
 
-Do this even when verify failed. If `.aoa/run/env.pid` exists from this run, first list
-its descendants, since some (Turborepo tasks) run in their own process groups:
-`bash -c 'd() { for c in $(pgrep -P "$1"); do echo "$c"; d "$c"; done; }; d <pid>'`.
-Then send `kill -TERM -- -<pgid> <descendant pids>` (pgid is the pid in the file). In a separate, later command check
-`pgrep -g <pgid>`; if it still finds processes, send `kill -KILL -- -<pgid>` and KILL the
-descendants still alive. Delete the
-pid file. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
+Do this even when verify failed. Run `aoa-env.sh stop`: it sends TERM to the started
+group and to every recorded descendant that is still the same process (pid and start
+time), so a reused pid is never touched. If it lists survivors, run `aoa-env.sh kill` in
+a separate, later command; it sends KILL to them and clears the run files once nothing
+is left. Confirm the ports are free (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints
 nothing); a listener left over (a child that left the group, a container) is reported with
 its pid and command for the user to stop, not killed. Then check out the branch recorded
 in step 2.
