@@ -147,11 +147,11 @@ describe("verifyForPr GitHub writes", () => {
     cfg = { ...cfg, issues: { repo: "acme/bugs" } };
     const mine = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug(), "acme/bugs");
     const otherRepoSamePr = renderBugIssueBody({ owner: "acme", repo: "web", number: 12 }, sampleBug(), "acme/bugs");
-    const legacy = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug()).replace("repo=acme/shop ", "");
+    const ownRepo = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug());
     const gh = scriptGh([
       issueLine(5, ["bug-first", "predicted"], "open", mine),
       issueLine(8, ["bug-first", "predicted"], "open", otherRepoSamePr),
-      issueLine(9, ["bug-first", "predicted"], "open", legacy),
+      issueLine(9, ["bug-first", "predicted"], "open", ownRepo),
     ]);
     vi.mocked(runClaude).mockResolvedValue(verdict());
     await verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false });
@@ -166,5 +166,25 @@ describe("verifyForPr GitHub writes", () => {
     const summary = gh.inputs.find((c) => c.args.includes("repos/acme/shop/issues/12/comments") && c.args.includes("POST"));
     expect(JSON.parse(summary!.input!).body).toContain("- [x] acme/bugs#5 edge-case orders");
     expect(writes.filter((a) => a.some((x) => /issues\/(8|9)\b/.test(x)) || (a[0] === "issue" && ["8", "9"].includes(a[2]!)))).toEqual([]);
+    const stderr = vi.mocked(process.stderr.write).mock.calls.map(([l]) => String(l)).join("");
+    expect(stderr).toContain("[aoa] acme/bugs#5: reproduced");
+    expect(stderr).not.toContain("warning");
+  });
+
+  it("central issues repo with no issues for the PR: one warning naming both repos, exit unchanged", async () => {
+    cfg = { ...cfg, issues: { repo: "acme/bugs" } };
+    const gh = scriptGh([]);
+    await expect(verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false })).resolves.toBeUndefined();
+    const lines = vi.mocked(process.stderr.write).mock.calls.map(([l]) => String(l)).filter((l) => l.includes("warning"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/no aoa issues for acme\/shop#12 in acme\/bugs.*still in acme\/shop/);
+    expect(lines[0]!.trimEnd()).not.toContain("\n");
+    expect(gh.writes()).toEqual([]);
+  });
+
+  it("default mode with no issues for the PR: no warning", async () => {
+    scriptGh([]);
+    await verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false });
+    expect(vi.mocked(process.stderr.write).mock.calls.some(([l]) => String(l).includes("warning"))).toBe(false);
   });
 });

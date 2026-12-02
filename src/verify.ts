@@ -12,13 +12,13 @@ import { closeIssue, verdictSinceLastReopen, listIssueEvents, listBugIssuesForPr
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, summaryEntriesFromIssues, upsertPrSummaryComment } from "./github/pr-summary-comment.js";
-import { formatPrRef, issuesRepoFor, parsePrRef, repoSlug, type PrRef } from "./github/pr-ref.js";
+import { crossRepoRef, formatPrRef, issuesRepoFor, parsePrRef, repoSlug, sameRepo, type PrRef } from "./github/pr-ref.js";
 import { getPrMeta, isMerged } from "./github/pull-requests.js";
 import { prepareProbeCommand } from "./llm/verify-sandbox.js";
 import { registerCleanup } from "./process-cleanup-registry.js";
 import { formatVerdictTable } from "./report/console-and-comment-formatters.js";
 import { LABELS, type PredictedBug, type ResolvedConfig } from "./types.js";
-import { verifyIssuesSequentially, type VerifyOutcome } from "./verify-issues-sequentially.js";
+import { sameRepoIssueRef, verifyIssuesSequentially, type VerifyOutcome } from "./verify-issues-sequentially.js";
 import { runVerifyPreflight } from "./verify-preflight.js";
 import { realVerifyActions } from "./verify-real-actions.js";
 
@@ -28,10 +28,10 @@ export { artifactDirFor } from "./verify-real-actions.js";
 const log = (m: string): void => void process.stderr.write(`${m}\n`);
 
 /** Issues still awaiting a verdict: they carry `predicted` and a readable bug JSON block. */
-export function selectIssuesToVerify(issues: BugIssue[]): Array<BugIssue & { bug: PredictedBug }> {
+export function selectIssuesToVerify(issues: BugIssue[], issueRef = sameRepoIssueRef): Array<BugIssue & { bug: PredictedBug }> {
   return issues.filter((i): i is BugIssue & { bug: PredictedBug } => {
     if (!i.labels.includes(LABELS.predicted)) return false;
-    if (!i.bug) log(`[aoa] skipping #${i.number}: bug JSON block missing or invalid`);
+    if (!i.bug) log(`[aoa] skipping ${issueRef(i.number)}: bug JSON block missing or invalid`);
     return i.bug !== null;
   });
 }
@@ -56,6 +56,7 @@ export async function withoutHumanReopens(
   issues: BugIssue[],
   failures: string[],
   events: (n: number) => ReturnType<typeof listIssueEvents> = (n) => listIssueEvents(issuesRepo, n),
+  issueRef = sameRepoIssueRef,
 ): Promise<BugIssue[]> {
   const kept: BugIssue[] = [];
   for (const i of issues) {
@@ -65,9 +66,9 @@ export async function withoutHumanReopens(
     }
     try {
       if (verdictSinceLastReopen(await events(i.number), LABELS.notReproduced, LABELS.predicted)) kept.push(i);
-      else log(`[aoa] #${i.number}: not reproduced, but reopened by someone since; leaving it open`);
+      else log(`[aoa] ${issueRef(i.number)}: not reproduced, but reopened by someone since; leaving it open`);
     } catch (e) {
-      failures.push(`#${i.number}: reading its events to check a reopen failed, left open: ${(e as Error).message.split("\n")[0]}`);
+      failures.push(`${issueRef(i.number)}: reading its events to check a reopen failed, left open: ${(e as Error).message.split("\n")[0]}`);
     }
   }
   return kept;
@@ -82,10 +83,14 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
   }
 
   const issuesRepo = issuesRepoFor(cfg, ref);
+  const issueRef = (n: number): string => crossRepoRef(repoSlug(ref), issuesRepo, n);
   const all = await listBugIssuesForPr(issuesRepo, ref);
-  const todo = selectIssuesToVerify(all);
+  if (!all.length && !sameRepo(issuesRepo, repoSlug(ref))) {
+    log(`[aoa] warning: no aoa issues for ${slug} in ${issuesRepo}; if it was predicted before issues.repo was set, its issues are still in ${repoSlug(ref)} (see README "Switching to a central repo")`);
+  }
+  const todo = selectIssuesToVerify(all, issueRef);
   const outcome: VerifyOutcome = { verified: [], failures: [] };
-  const toClose = await withoutHumanReopens(issuesRepo, selectIssuesToClose(all), outcome.failures);
+  const toClose = await withoutHumanReopens(issuesRepo, selectIssuesToClose(all), outcome.failures, undefined, issueRef);
   if (!todo.length && !toClose.length && !outcome.failures.length) {
     log(`[aoa] verify ${slug}: no issues awaiting verification`);
     return;
@@ -108,9 +113,9 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
     } else if (!o.dryRun) {
       await currentCommentLogin();
     }
-    await closeLeftovers(issuesRepo, toClose, o.dryRun, outcome);
+    await closeLeftovers(issuesRepo, toClose, o.dryRun, outcome, issueRef);
     if (probe) {
-      const result = await verifyWithTempMcpDir(cfg, ref, issuesRepo, slug, probe.path, todo, o.dryRun);
+      const result = await verifyWithTempMcpDir(cfg, ref, issuesRepo, slug, probe.path, todo, o.dryRun, issueRef);
       outcome.verified.push(...result.verified);
       outcome.failures.push(...result.failures);
     }
@@ -136,29 +141,32 @@ export async function verifyForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: 
 }
 
 /** Closes not-reproduced issues left open by a failed close; no model run is needed. */
-async function closeLeftovers(issuesRepo: string, issues: BugIssue[], dryRun: boolean, outcome: VerifyOutcome): Promise<void> {
+async function closeLeftovers(
+  issuesRepo: string, issues: BugIssue[], dryRun: boolean, outcome: VerifyOutcome, issueRef: (n: number) => string,
+): Promise<void> {
   for (const i of issues) {
     if (dryRun) {
-      log(`[aoa] #${i.number}: not reproduced but still open; would close it`);
+      log(`[aoa] ${issueRef(i.number)}: not reproduced but still open; would close it`);
       continue;
     }
     try {
       await closeIssue(issuesRepo, i.number);
-      log(`[aoa] #${i.number}: closed (not reproduced in an earlier run)`);
+      log(`[aoa] ${issueRef(i.number)}: closed (not reproduced in an earlier run)`);
     } catch (e) {
-      outcome.failures.push(`#${i.number}: closing the not-reproduced issue failed: ${(e as Error).message.split("\n")[0]}`);
+      outcome.failures.push(`${issueRef(i.number)}: closing the not-reproduced issue failed: ${(e as Error).message.split("\n")[0]}`);
     }
   }
 }
 
 async function verifyWithTempMcpDir(
   cfg: ResolvedConfig, ref: PrRef, issuesRepo: string, slug: string, probePath: string, todo: Array<BugIssue & { bug: PredictedBug }>, dryRun: boolean,
+  issueRef: (n: number) => string,
 ): Promise<VerifyOutcome> {
   const mcpDir = mkdtempSync(join(tmpdir(), "aoa-mcp-"));
   const removeMcpDir = (): void => rmSync(mcpDir, { recursive: true, force: true });
   const unregister = registerCleanup(removeMcpDir);
   try {
-    return await verifyIssuesSequentially(todo, realVerifyActions(cfg, ref, issuesRepo, slug, probePath, mcpDir, log), { dryRun });
+    return await verifyIssuesSequentially(todo, realVerifyActions(cfg, ref, issuesRepo, slug, probePath, mcpDir, log), { dryRun, issueRef });
   } finally {
     removeMcpDir();
     unregister();

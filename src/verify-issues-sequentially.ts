@@ -57,26 +57,36 @@ export async function applyVerdict(actions: VerifyActions, issue: VerifyTarget, 
   if (v.verdict === "not-reproduced") await actions.close(issue.number);
 }
 
-/** Sequential on purpose: bugs may share state on the deployed env and browsers are heavy. */
-export async function verifyIssuesSequentially(issues: VerifyTarget[], actions: VerifyActions, o: { dryRun: boolean }): Promise<VerifyOutcome> {
+/** `#N`, the default way log lines name an issue (in the PR's own repo). */
+export const sameRepoIssueRef = (n: number): string => `#${n}`;
+
+/**
+ * Sequential on purpose: bugs may share state on the deployed env and browsers are heavy.
+ * `issueRef` names an issue in log and failure lines (`owner/name#N` for a central issues repo).
+ */
+export async function verifyIssuesSequentially(
+  issues: VerifyTarget[], actions: VerifyActions, o: { dryRun: boolean; issueRef?: (n: number) => string },
+): Promise<VerifyOutcome> {
   const outcome: VerifyOutcome = { verified: [], failures: [] };
+  const issueRef = o.issueRef ?? sameRepoIssueRef;
   for (const issue of issues) {
+    const label = issueRef(issue.number);
     let verification: Verification;
     try {
       verification = await actions.verify(issue);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      actions.log(`[aoa] #${issue.number}: verifier failed, issue left as "${LABELS.predicted}": ${msg}`);
-      outcome.failures.push(`#${issue.number}: verifier failed: ${msg.split("\n")[0]}`);
+      actions.log(`[aoa] ${label}: verifier failed, issue left as "${LABELS.predicted}": ${msg}`);
+      outcome.failures.push(`${label}: verifier failed: ${msg.split("\n")[0]}`);
       continue;
     }
     if (verification.toolingFailure) {
       const reason = verification.toolingFailureReason?.trim() || "no reason given";
-      actions.log(`[aoa] #${issue.number}: verifier tooling failed, issue left as "${LABELS.predicted}": ${reason}`);
-      outcome.failures.push(`#${issue.number}: verifier tooling failed: ${reason.split("\n")[0]}`);
+      actions.log(`[aoa] ${label}: verifier tooling failed, issue left as "${LABELS.predicted}": ${reason}`);
+      outcome.failures.push(`${label}: verifier tooling failed: ${reason.split("\n")[0]}`);
       continue;
     }
-    actions.log(`[aoa] #${issue.number}: ${verification.verdict}`);
+    actions.log(`[aoa] ${label}: ${verification.verdict}`);
     if (o.dryRun) {
       outcome.verified.push({ issue: issue.number, bug: issue.bug, verification, applied: false });
       continue;
@@ -86,8 +96,8 @@ export async function verifyIssuesSequentially(issues: VerifyTarget[], actions: 
       await applyVerdict(actions, issue, verification, () => (labelled = true));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      actions.log(`[aoa] #${issue.number}: recording the ${verification.verdict} verdict on GitHub failed: ${msg}`);
-      outcome.failures.push(`#${issue.number}: GitHub update failed: ${msg.split("\n")[0]}`);
+      actions.log(`[aoa] ${label}: recording the ${verification.verdict} verdict on GitHub failed: ${msg}`);
+      outcome.failures.push(`${label}: GitHub update failed: ${msg.split("\n")[0]}`);
     }
     outcome.verified.push({ issue: issue.number, bug: issue.bug, verification, applied: labelled });
   }

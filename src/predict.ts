@@ -11,7 +11,7 @@ import { createIssue, listBugIssuesForPr, updateIssue } from "./github/bug-issue
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, statusFromLabels, summaryEntriesFromIssues, upsertPrSummaryComment, type SummaryEntry } from "./github/pr-summary-comment.js";
-import { formatPrRef, issuesRepoFor, parsePrRef, repoSlug } from "./github/pr-ref.js";
+import { crossRepoRef, formatPrRef, issuesRepoFor, parsePrRef, repoSlug } from "./github/pr-ref.js";
 import { mapFilesToServices } from "./github/pr-service-mapping.js";
 import { getPrDiff, getPrMeta, truncateDiff } from "./github/pull-requests.js";
 import { searchKb } from "./kb/kb-search.js";
@@ -136,7 +136,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     const baseLabels = [LABELS.root, LABELS.type(p.bug.type)];
     if (p.existing === undefined) {
       const n = await createIssue(issuesRepo, title, body, [...baseLabels, LABELS.predicted]);
-      log(`[aoa] created issue #${n}: ${p.bug.title}`);
+      log(`[aoa] created issue ${crossRepoRef(repoSlug(ref), issuesRepo, n)}: ${p.bug.title}`);
       touchedEntries.set(n, { issue: n, bug: p.bug, status: "predicted" });
     } else {
       // Keep an existing verdict: re-predicting must not reset a verified issue to "predicted".
@@ -144,7 +144,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
       const status = statusFromLabels(labels);
       const add = status === "predicted" ? [...baseLabels, LABELS.predicted] : baseLabels;
       await updateIssue(issuesRepo, p.existing, title, body, add, staleTypeLabels(labels, p.bug.type));
-      log(`[aoa] updated issue #${p.existing}: ${p.bug.title}`);
+      log(`[aoa] updated issue ${crossRepoRef(repoSlug(ref), issuesRepo, p.existing)}: ${p.bug.title}`);
       touchedEntries.set(p.existing, { issue: p.existing, bug: p.bug, status });
     }
   }
