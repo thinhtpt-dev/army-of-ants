@@ -23,11 +23,11 @@ export const REPRO_GUIDANCE = `- kind "http": \`target\` is the path relative to
 - Time or cache: write a multi-step sequence (write, then read; or read, change, read again) and put the observation that shows staleness in the later step's \`expectBug\`, including any wait between steps.
 - \`expectBug\` describes the observable buggy result (status code, response field, UI text, timing threshold).`;
 
-/** Hit headers are KB-rooted (`<source>/<file>`), the form the evidence check resolves. */
+/** Hit headers use the KB-rooted path search returns (`<source>/<path in source>`), the form the evidence check resolves. */
 export function renderKbHits(hits: KbHit[], empty: string): string {
   if (!hits.length) return empty;
   return hits
-    .map((h) => `#### ${h.source}/${h.file}:${h.startLine}-${h.endLine} (score ${h.score.toFixed(3)})\n${h.text.slice(0, MAX_HIT_CHARS)}`)
+    .map((h) => `#### ${h.file}:${h.startLine}-${h.endLine} (score ${h.score.toFixed(3)})\n${h.text.slice(0, MAX_HIT_CHARS)}`)
     .join("\n\n");
 }
 

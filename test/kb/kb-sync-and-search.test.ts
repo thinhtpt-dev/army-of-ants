@@ -6,6 +6,7 @@ import { syncKbWithEmbedder } from "../../src/kb/kb-sync.js";
 import { searchKbWithEmbedder, toFtsQuery, reciprocalRankFusion } from "../../src/kb/kb-search.js";
 import { createFakeEmbedder } from "./fake-embedder.js";
 import { makeTempConfig, numberedLines, writeFiles } from "./kb-test-helpers.js";
+import { renderKbHits } from "../../src/llm/predict-prompt-sections.js";
 
 let srcDir: string;
 beforeEach(() => {
@@ -81,6 +82,10 @@ describe("searchKb", () => {
     expect(hits[0]).toMatchObject({ source: "docs", file: "docs/docs/checkout.md", startLine: 1, endLine: 2 });
     expect(hits[0]!.score).toBeGreaterThan(0);
     expect(hits.length).toBeLessThanOrEqual(3);
+    // The prompt header shows the path exactly as search returns it, so a copied citation resolves.
+    const rendered = renderKbHits(hits.slice(0, 1), "");
+    expect(rendered).toMatch(/^#### docs\/docs\/checkout\.md:1-2 /);
+    expect(existsSync(join(cfg.kbDir, hits[0]!.file))).toBe(true);
 
     const orders = await searchKbWithEmbedder(cfg, "orders handler", 10, embedder);
     expect(orders.filter((h) => h.file === "docs/src/orders.ts").map((h) => [h.startLine, h.endLine]))

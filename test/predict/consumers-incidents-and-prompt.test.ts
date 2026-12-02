@@ -201,10 +201,11 @@ describe("predict prompt", () => {
     const p = buildPredictPrompt({
       prSlug: "acme/shop#1", title: "t", body: "", baseRef: "main", headRef: "f", files: [], diff: "",
       mapping: { touched: [svc], integration: [], fallback: false },
-      hits: [{ source: "web", file: "src/api/orders.ts", startLine: 2, endLine: 9, text: "x", score: 0.5 }],
+      hits: [{ source: "web", file: "web/src/api/orders.ts", startLine: 2, endLine: 9, text: "x", score: 0.5 }],
       consumers: [], incidents: [], existing: [], maxBugs: 5, kbDir: "/kb",
     });
     expect(p).toContain("#### web/src/api/orders.ts:2-9 (score 0.500)");
+    expect(p).not.toContain("web/web/");
   });
 
   it("includes the consumers and past incidents sections", () => {
