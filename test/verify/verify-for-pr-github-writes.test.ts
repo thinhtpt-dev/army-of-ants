@@ -25,28 +25,30 @@ vi.mock("../../src/llm/verify-sandbox.js", async (orig) => ({
 
 const ME = "aoa-bot";
 const PR = "acme/shop#12";
-const issueLine = (number: number, labels: string[], state = "open") =>
-  JSON.stringify({ number, title: `t${number}`, body: renderBugIssueBody(12, sampleBug()), state, url: `u${number}`, labels, isPr: false });
+const issueLine = (number: number, labels: string[], state = "open", body = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug())) =>
+  JSON.stringify({ number, title: `t${number}`, body, state, url: `u${number}`, labels, isPr: false });
 const commentLine = (id: number, body: string, login: string) => JSON.stringify({ id, body, login });
 
 /** Scripted gh: reads answer from fixtures, every call is recorded. */
 function scriptGh(issues: string[], comments: Record<number, string[]> = {}) {
   const calls: string[][] = [];
+  const inputs: Array<{ args: string[]; input?: string }> = [];
   vi.mocked(runGhJson).mockImplementation(async (args: string[]) => {
     calls.push(args);
     if (args[0] === "pr") return { number: 12, url: "u", title: "t", body: "", state: "MERGED", mergedAt: "2026-12-01T00:00:00Z", headRefName: "h", baseRefName: "main", files: [] } as never;
     if (args[0] === "label") return ["bug-first", "predicted", "bug-confirmed", "bug-not-reproduced", "needs-human", "type:ui-ux", "type:performance", "type:gap", "type:edge-case"].map((name) => ({ name })) as never;
     throw new Error(`unexpected gh json call ${args.join(" ")}`);
   });
-  vi.mocked(runGh).mockImplementation(async (args: string[]) => {
+  vi.mocked(runGh).mockImplementation(async (args: string[], opts?: { input?: string }) => {
     calls.push(args);
+    inputs.push({ args, input: opts?.input });
     if (args[0] === "api" && args[1] === "--paginate" && args[2]!.includes("/issues?labels=")) return issues.join("\n");
-    const listing = /^repos\/acme\/shop\/issues\/(\d+)\/comments$/.exec(args[1] ?? "");
+    const listing = /^repos\/[\w.-]+\/[\w.-]+\/issues\/(\d+)\/comments$/.exec(args[1] ?? "");
     if (args[0] === "api" && listing && args[2] === "--paginate") return (comments[Number(listing[1])] ?? []).join("\n");
     return "";
   });
   const writes = () => calls.filter((a) => a.includes("-X") || (a[0] === "issue" && ["edit", "close", "comment", "create"].includes(a[1]!)) || (a[0] === "label" && a[1] === "create"));
-  return { calls, writes };
+  return { calls, inputs, writes };
 }
 
 const verdict = (over: Partial<VerifierOutput> = {}): VerifierOutput => ({ verdict: "reproduced", observations: ["POST -> 201"], summary: "Got 201.", ...over });
@@ -139,5 +141,50 @@ describe("verifyForPr GitHub writes", () => {
     await expect(verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false })).rejects.toThrow(/login/);
     expect(gh.writes()).toEqual([]);
     expect(runClaude).not.toHaveBeenCalled();
+  });
+
+  it("central issues repo: lists, labels and comments there, skips other repos' and legacy issues, summary stays on the PR", async () => {
+    cfg = { ...cfg, issues: { repo: "acme/bugs" } };
+    const mine = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug(), "acme/bugs");
+    const otherRepoSamePr = renderBugIssueBody({ owner: "acme", repo: "web", number: 12 }, sampleBug(), "acme/bugs");
+    const ownRepo = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug());
+    const gh = scriptGh([
+      issueLine(5, ["bug-first", "predicted"], "open", mine),
+      issueLine(8, ["bug-first", "predicted"], "open", otherRepoSamePr),
+      issueLine(9, ["bug-first", "predicted"], "open", ownRepo),
+    ]);
+    vi.mocked(runClaude).mockResolvedValue(verdict());
+    await verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false });
+    expect(runClaude).toHaveBeenCalledTimes(1);
+    expect(gh.calls.find((a) => a[2]?.includes("/issues?labels="))![2]).toMatch(/^repos\/acme\/bugs\/issues\?/);
+    expect(gh.calls.find((a) => a[0] === "label")).toEqual(expect.arrayContaining(["-R", "acme/bugs"]));
+    expect(gh.calls.flat().some((x) => x.includes("acme/web"))).toBe(false);
+    expect(gh.calls.find((a) => a[0] === "pr")).toEqual(expect.arrayContaining(["-R", "acme/shop"]));
+    const writes = gh.writes();
+    expect(writes[0]!.slice(0, 4)).toEqual(["api", "-X", "POST", "repos/acme/bugs/issues/5/comments"]);
+    expect(writes[1]).toEqual(["issue", "edit", "5", "-R", "acme/bugs", "--add-label", "bug-confirmed", "--remove-label", "predicted"]);
+    const summary = gh.inputs.find((c) => c.args.includes("repos/acme/shop/issues/12/comments") && c.args.includes("POST"));
+    expect(JSON.parse(summary!.input!).body).toContain("- [x] acme/bugs#5 edge-case orders");
+    expect(writes.filter((a) => a.some((x) => /issues\/(8|9)\b/.test(x)) || (a[0] === "issue" && ["8", "9"].includes(a[2]!)))).toEqual([]);
+    const stderr = vi.mocked(process.stderr.write).mock.calls.map(([l]) => String(l)).join("");
+    expect(stderr).toContain("[aoa] acme/bugs#5: reproduced");
+    expect(stderr).not.toContain("warning");
+  });
+
+  it("central issues repo with no issues for the PR: one warning naming both repos, exit unchanged", async () => {
+    cfg = { ...cfg, issues: { repo: "acme/bugs" } };
+    const gh = scriptGh([]);
+    await expect(verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false })).resolves.toBeUndefined();
+    const lines = vi.mocked(process.stderr.write).mock.calls.map(([l]) => String(l)).filter((l) => l.includes("warning"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/no aoa issues for acme\/shop#12 in acme\/bugs.*still in acme\/shop/);
+    expect(lines[0]!.trimEnd()).not.toContain("\n");
+    expect(gh.writes()).toEqual([]);
+  });
+
+  it("default mode with no issues for the PR: no warning", async () => {
+    scriptGh([]);
+    await verifyForPr(cfg, PR, { dryRun: false, allowUnmerged: false });
+    expect(vi.mocked(process.stderr.write).mock.calls.some(([l]) => String(l).includes("warning"))).toBe(false);
   });
 });

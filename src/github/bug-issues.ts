@@ -1,9 +1,12 @@
-/** CRUD for predicted-bug issues via gh. Issues always live in the PR's repo. */
+/**
+ * CRUD for predicted-bug issues via gh. Every helper takes the issues repo (`owner/name`):
+ * the PR's own repo by default, or the central `issues.repo` from config.
+ */
 import { z } from "zod";
 import { LABELS } from "../types.js";
-import { parseBugIssueBody, type ParsedBugIssue } from "./bug-issue-body.js";
+import { issueBelongsToPr, parseBugIssueBody, type ParsedBugIssue } from "./bug-issue-body.js";
 import { runGh } from "./gh-cli.js";
-import { repoSlug, type PrRef } from "./pr-ref.js";
+import type { PrRef } from "./pr-ref.js";
 
 /** One line per issue from the REST listing (`--jq`), PRs included so they can be skipped here. */
 const GhIssueLineSchema = z.object({
@@ -32,11 +35,11 @@ export interface BugIssue extends ParsedBugIssue {
 /** jq filter: one compact JSON object per issue across all pages. */
 export const ISSUE_LIST_JQ = ".[] | {number, title, body, state, url: .html_url, labels: [.labels[].name], stateReason: .state_reason, isPr: (.pull_request != null)}";
 
-export const issueListPath = (ref: PrRef): string =>
-  `repos/${repoSlug(ref)}/issues?labels=${encodeURIComponent(LABELS.root)}&state=all&per_page=100`;
+export const issueListPath = (issuesRepo: string): string =>
+  `repos/${issuesRepo}/issues?labels=${encodeURIComponent(LABELS.root)}&state=all&per_page=100`;
 
-/** Parses the `--jq` line output, drops pull requests and issues of other PRs. */
-export function parseBugIssueLines(out: string, prNumber: number): BugIssue[] {
+/** Parses the `--jq` line output from `issuesRepo`, drops pull requests and issues of other PRs. */
+export function parseBugIssueLines(out: string, ref: PrRef, issuesRepo: string): BugIssue[] {
   const result: BugIssue[] = [];
   for (const line of out.split("\n")) {
     if (!line.trim()) continue;
@@ -45,26 +48,26 @@ export function parseBugIssueLines(out: string, prNumber: number): BugIssue[] {
     const i = parsed.data;
     if (i.isPr) continue;
     const meta = parseBugIssueBody(i.body);
-    if (!meta || meta.pr !== prNumber) continue;
+    if (!meta || !issueBelongsToPr(meta, ref, issuesRepo)) continue;
     result.push({ ...meta, number: i.number, title: i.title, url: i.url, state: i.state, labels: i.labels, stateReason: i.stateReason });
   }
   return result.sort((a, b) => a.number - b.number);
 }
 
 /**
- * Lists every aoa issue belonging to one PR, open or closed, paging through all
- * `bug-first` issues (no fixed cap). GitHub search does not index HTML comments
- * reliably, so the hidden marker is matched locally.
+ * Lists every aoa issue in `issuesRepo` belonging to PR `ref`, open or closed, paging
+ * through all `bug-first` issues (no fixed cap). GitHub search does not index HTML
+ * comments reliably, so the hidden marker is matched locally.
  */
-export async function listBugIssuesForPr(ref: PrRef): Promise<BugIssue[]> {
-  const out = await runGh(["api", "--paginate", issueListPath(ref), "--jq", ISSUE_LIST_JQ], { timeoutMs: 300_000 });
-  return parseBugIssueLines(out, ref.number);
+export async function listBugIssuesForPr(issuesRepo: string, ref: PrRef): Promise<BugIssue[]> {
+  const out = await runGh(["api", "--paginate", issueListPath(issuesRepo), "--jq", ISSUE_LIST_JQ], { timeoutMs: 300_000 });
+  return parseBugIssueLines(out, ref, issuesRepo);
 }
 
 /** Creates an issue and returns its number (parsed from the URL gh prints). */
-export async function createIssue(ref: PrRef, title: string, body: string, labels: string[]): Promise<number> {
+export async function createIssue(issuesRepo: string, title: string, body: string, labels: string[]): Promise<number> {
   const out = await runGh(
-    ["issue", "create", "-R", repoSlug(ref), "--title", title, "--body-file", "-", "--label", labels.join(",")],
+    ["issue", "create", "-R", issuesRepo, "--title", title, "--body-file", "-", "--label", labels.join(",")],
     { input: body },
   );
   const m = /\/issues\/(\d+)\s*$/.exec(out.trim());
@@ -73,17 +76,17 @@ export async function createIssue(ref: PrRef, title: string, body: string, label
 }
 
 export async function updateIssue(
-  ref: PrRef, issue: number, title: string, body: string, addLabels: string[], removeLabels: string[] = [],
+  issuesRepo: string, issue: number, title: string, body: string, addLabels: string[], removeLabels: string[] = [],
 ): Promise<void> {
-  const args = ["issue", "edit", String(issue), "-R", repoSlug(ref), "--title", title, "--body-file", "-"];
+  const args = ["issue", "edit", String(issue), "-R", issuesRepo, "--title", title, "--body-file", "-"];
   if (addLabels.length) args.push("--add-label", addLabels.join(","));
   if (removeLabels.length) args.push("--remove-label", removeLabels.join(","));
   await runGh(args, { input: body });
 }
 
 /** Closes as "not planned" (the verdict comment is posted separately, before the labels change). */
-export async function closeIssue(ref: PrRef, issue: number): Promise<void> {
-  await runGh(["issue", "close", String(issue), "-R", repoSlug(ref), "--reason", "not planned"]);
+export async function closeIssue(issuesRepo: string, issue: number): Promise<void> {
+  await runGh(["issue", "close", String(issue), "-R", issuesRepo, "--reason", "not planned"]);
 }
 
 /** jq filter: one compact JSON object per issue event (oldest first), across all pages. */
@@ -106,7 +109,7 @@ export function verdictSinceLastReopen(events: Array<{ event: string; label?: st
 }
 
 /** Events of one issue, oldest first, as `{event, label}`. */
-export async function listIssueEvents(ref: PrRef, number: number): Promise<Array<{ event: string; label?: string | null }>> {
-  const out = await runGh(["api", "--paginate", `repos/${repoSlug(ref)}/issues/${number}/events?per_page=100`, "--jq", ISSUE_EVENT_JQ]);
+export async function listIssueEvents(issuesRepo: string, number: number): Promise<Array<{ event: string; label?: string | null }>> {
+  const out = await runGh(["api", "--paginate", `repos/${issuesRepo}/issues/${number}/events?per_page=100`, "--jq", ISSUE_EVENT_JQ]);
   return out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as { event: string; label?: string | null });
 }

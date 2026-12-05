@@ -19,7 +19,7 @@ describe("re-predict type label changes", () => {
   });
 
   it("removes stale labels in the same gh issue edit call", async () => {
-    await updateIssue({ owner: "acme", repo: "shop", number: 12 }, 5, "title", "body", ["bug-first", "type:edge-case"], ["type:gap"]);
+    await updateIssue("acme/shop", 5, "title", "body", ["bug-first", "type:edge-case"], ["type:gap"]);
     expect(vi.mocked(runGh).mock.calls[0]![0]).toEqual([
       "issue", "edit", "5", "-R", "acme/shop", "--title", "title", "--body-file", "-",
       "--add-label", "bug-first,type:edge-case", "--remove-label", "type:gap",

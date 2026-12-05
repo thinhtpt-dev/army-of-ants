@@ -57,7 +57,7 @@ describe("applyHiddennessPolicy", () => {
 describe("hiddenness schema", () => {
   it("keeps the fields optional for issue bodies filed before they existed", () => {
     expect(PredictedBugSchema.safeParse(sampleBug()).success).toBe(true);
-    const old = renderBugIssueBody(12, sampleBug());
+    const old = renderBugIssueBody({ owner: "acme", repo: "shop", number: 12 }, sampleBug());
     expect(parseBugIssueBody(old)?.bug?.hiddenness).toBeUndefined();
   });
 

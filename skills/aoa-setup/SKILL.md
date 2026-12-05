@@ -4,7 +4,7 @@ description: "Set up the aoa bug-first CLI for a repository: scan its services a
 when_to_use: "Invoke when a repo has no army-of-ants.yml yet, when aoa says its config is invalid, or when the user asks to onboard a repo to aoa."
 argument-hint: "[repo path] [--staging <url,...>]"
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # aoa-setup
@@ -48,6 +48,9 @@ semantics: `<army-of-ants>/README.md` section "Configure"; a working example:
   so predict can read code beyond the diff; other repos named in `integratesWith` that
   live elsewhere, as `git`; and an `issues` source named `past-bugs` with labels
   `[bug, bug-confirmed]` when `gh issue list --state closed --label bug --limit 1` finds any.
+- **issues** (optional): ask whether predicted-bug issues should go to one central repo
+  instead of each PR's own repo. If so, set `issues.repo: owner/name`, and the
+  `past-bugs` source may point at that repo; otherwise leave the key out.
 - Keep `predict` and `claude` defaults unless the user asked otherwise.
 
 ## 2. Record `.aoa/skill-env.yml`
@@ -75,7 +78,7 @@ Check all of these, then report every gap together with its fix command:
 
 | Check | Ready when |
 |---|---|
-| `gh auth status` | the active account has `repo` scope and can write to the PR repo |
+| `gh auth status` | the active account has `repo` scope and can write to the PR repo (and to `issues.repo` when set) |
 | private `git` sources | `git ls-remote <url>` succeeds; fix with `gh auth setup-git` |
 | `claude auth status` | `loggedIn: true` (Bedrock/Vertex are unsupported by aoa) |
 | aoa built | `<army-of-ants>/dist/cli.js` and `dist/verify-http-probe-cli.js` exist (`pnpm build`) |

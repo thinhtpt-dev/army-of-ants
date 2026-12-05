@@ -11,7 +11,7 @@ import { createIssue, listBugIssuesForPr, updateIssue } from "./github/bug-issue
 import { ensureLabels } from "./github/labels.js";
 import { currentCommentLogin } from "./github/own-marker-comment.js";
 import { renderPrSummary, statusFromLabels, summaryEntriesFromIssues, upsertPrSummaryComment, type SummaryEntry } from "./github/pr-summary-comment.js";
-import { formatPrRef, parsePrRef, repoSlug } from "./github/pr-ref.js";
+import { crossRepoRef, formatPrRef, issuesRepoFor, parsePrRef, repoSlug } from "./github/pr-ref.js";
 import { mapFilesToServices } from "./github/pr-service-mapping.js";
 import { getPrDiff, getPrMeta, truncateDiff } from "./github/pull-requests.js";
 import { searchKb } from "./kb/kb-search.js";
@@ -70,6 +70,7 @@ function findConsumers(cfg: ResolvedConfig, prRepo: string, files: string[], dif
 export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun: boolean }): Promise<void> {
   const ref = parsePrRef(pr);
   const slug = formatPrRef(ref);
+  const issuesRepo = issuesRepoFor(cfg, ref);
   // Fail before the model run (and any write) if aoa cannot tell which comments are its own.
   if (!o.dryRun) await currentCommentLogin();
   log(`[aoa] predict ${slug}: loading PR`);
@@ -92,7 +93,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
   log(`[aoa] KB: ${queries.length} queries -> ${hits.length} hits, ${incidents.length} past incidents, ${consumers.length} consumer snippets`);
 
   // Already-filed issues go into the prompt so the model links repeats instead of re-wording them.
-  const existing = await listBugIssuesForPr(ref);
+  const existing = await listBugIssuesForPr(issuesRepo, ref);
   const hasKb = existsSync(cfg.kbDir);
   const prompt = buildPredictPrompt({
     prSlug: slug, title: meta.title, body: meta.body, baseRef: meta.baseRefName, headRef: meta.headRefName,
@@ -124,26 +125,26 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     return;
   }
 
-  await ensureLabels(ref);
+  await ensureLabels(issuesRepo);
   const existingByNumber = new Map(existing.map((i) => [i.number, i]));
   const plans = planIssueUpserts(ref.number, bugs, existing.map((i) => ({ number: i.number, fp: i.fp })));
   const touchedEntries = new Map<number, SummaryEntry>();
 
   for (const p of plans) {
     const title = issueTitle(p.bug);
-    const body = renderBugIssueBody(ref.number, p.bug);
+    const body = renderBugIssueBody(ref, p.bug, issuesRepo);
     const baseLabels = [LABELS.root, LABELS.type(p.bug.type)];
     if (p.existing === undefined) {
-      const n = await createIssue(ref, title, body, [...baseLabels, LABELS.predicted]);
-      log(`[aoa] created issue #${n}: ${p.bug.title}`);
+      const n = await createIssue(issuesRepo, title, body, [...baseLabels, LABELS.predicted]);
+      log(`[aoa] created issue ${crossRepoRef(repoSlug(ref), issuesRepo, n)}: ${p.bug.title}`);
       touchedEntries.set(n, { issue: n, bug: p.bug, status: "predicted" });
     } else {
       // Keep an existing verdict: re-predicting must not reset a verified issue to "predicted".
       const labels = existingByNumber.get(p.existing)?.labels ?? [];
       const status = statusFromLabels(labels);
       const add = status === "predicted" ? [...baseLabels, LABELS.predicted] : baseLabels;
-      await updateIssue(ref, p.existing, title, body, add, staleTypeLabels(labels, p.bug.type));
-      log(`[aoa] updated issue #${p.existing}: ${p.bug.title}`);
+      await updateIssue(issuesRepo, p.existing, title, body, add, staleTypeLabels(labels, p.bug.type));
+      log(`[aoa] updated issue ${crossRepoRef(repoSlug(ref), issuesRepo, p.existing)}: ${p.bug.title}`);
       touchedEntries.set(p.existing, { issue: p.existing, bug: p.bug, status });
     }
   }
@@ -153,7 +154,7 @@ export async function predictForPr(cfg: ResolvedConfig, pr: string, o: { dryRun:
     ...summaryEntriesFromIssues(existing).filter((e) => !touchedEntries.has(e.issue)),
     ...touchedEntries.values(),
   ].sort((a, b) => a.issue - b.issue);
-  const summary = renderPrSummary(entries);
+  const summary = renderPrSummary(entries, { pr: repoSlug(ref), issues: issuesRepo });
   await upsertPrSummaryComment(ref, summary);
   process.stdout.write(`${summary}\n`);
 }

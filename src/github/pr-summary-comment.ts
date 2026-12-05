@@ -6,7 +6,7 @@
 import { LABELS, type PredictedBug, type Verification } from "../types.js";
 import type { BugIssue } from "./bug-issues.js";
 import { upsertOwnMarkerComment } from "./own-marker-comment.js";
-import type { PrRef } from "./pr-ref.js";
+import { crossRepoRef, repoSlug, type PrRef } from "./pr-ref.js";
 
 export const PR_SUMMARY_MARKER = "<!-- aoa:pr-summary -->";
 
@@ -30,8 +30,15 @@ export function summaryEntriesFromIssues(issues: BugIssue[]): SummaryEntry[] {
   return issues.flatMap((i) => (i.bug ? [{ issue: i.number, bug: i.bug, status: statusFromLabels(i.labels) }] : []));
 }
 
-function renderLine(e: SummaryEntry): string {
-  const text = `#${e.issue} ${e.bug.type} ${e.bug.service} ${e.bug.title} (${e.bug.severity})`;
+/** PR repo the comment is posted on and the repo holding the issues; omitted means both are the same. */
+export interface SummaryRepos {
+  pr: string;
+  issues: string;
+}
+
+function renderLine(e: SummaryEntry, repos?: SummaryRepos): string {
+  const issue = repos ? crossRepoRef(repos.pr, repos.issues, e.issue) : `#${e.issue}`;
+  const text = `${issue} ${e.bug.type} ${e.bug.service} ${e.bug.title} (${e.bug.severity})`;
   switch (e.status) {
     case "reproduced":
       return `- [x] ${text} — **confirmed**`;
@@ -44,11 +51,11 @@ function renderLine(e: SummaryEntry): string {
   }
 }
 
-export function renderPrSummary(entries: SummaryEntry[]): string {
+export function renderPrSummary(entries: SummaryEntry[], repos?: SummaryRepos): string {
   const n = entries.length;
   const lines = [PR_SUMMARY_MARKER, `### 🐜 army-of-ants — ${n} predicted bug${n === 1 ? "" : "s"}`, ""];
   if (!n) lines.push("_No concrete bugs predicted for this PR._");
-  else lines.push(...entries.map(renderLine));
+  else lines.push(...entries.map((e) => renderLine(e, repos)));
   const verified = entries.filter((e) => e.status !== "predicted").length;
   lines.push(
     "",
@@ -61,5 +68,5 @@ export function renderPrSummary(entries: SummaryEntry[]): string {
 
 /** Creates the summary comment, or edits aoa's own one (marker + exact author login). */
 export async function upsertPrSummaryComment(ref: PrRef, body: string): Promise<void> {
-  await upsertOwnMarkerComment(ref, ref.number, PR_SUMMARY_MARKER, body);
+  await upsertOwnMarkerComment(repoSlug(ref), ref.number, PR_SUMMARY_MARKER, body);
 }
